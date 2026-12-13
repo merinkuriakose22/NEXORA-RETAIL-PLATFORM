@@ -1,0 +1,122 @@
+from backend.prepack_routes import router as prepack_router
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from backend.auth_routes import router as auth_router
+try:
+    from backend.graphs.supervisor_graph import supervisor_graph
+except ImportError:
+    supervisor_graph = None
+from backend.auth_routes import router as auth_router
+from backend.integrations import initialize_integrations, shutdown_integrations
+from backend.shipment_routes import router as shipment_router
+from backend.api_routes import router as retail_router
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await initialize_integrations()
+    try:
+        yield
+    finally:
+        await shutdown_integrations()
+
+
+app = FastAPI(
+    title="Agentic Retail Click & Collect",
+    version="1.1.0",
+    description="Retail inventory, reservations, pickup, exchanges and supplier receiving API",
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Development only; restrict in production.
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.include_router(retail_router)
+app.include_router(shipment_router)
+app.include_router(prepack_router)
+app.include_router(auth_router)
+class AgentChatRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=100)
+    message: str = Field(min_length=1, max_length=3000)
+    phone: str | None = None
+    mobile_number: str | None = None
+    verification_token: str | None = None
+
+
+@app.get("/")
+def root():
+    return {"application": "Agentic Retail Click & Collect", "docs": "/docs", "health": "/health"}
+
+
+@app.get("/health")
+def health():
+    from backend.integrations import redis_client, mongo_client, kafka_producer
+    return {
+        "status": "running",
+        "application": "Agentic Retail Click & Collect",
+        "integrations": {
+            "redis": redis_client is not None,
+            "mongodb": mongo_client is not None,
+            "kafka": kafka_producer is not None,
+        },
+    }
+
+
+@app.post("/api/agent/chat")
+def agent_chat(data: AgentChatRequest):
+    if supervisor_graph is None:
+        raise HTTPException(status_code=503, detail="Agent dependencies are not installed.")
+    try:
+        phone = data.mobile_number or data.phone
+        result = supervisor_graph.invoke({"message": data.message, "phone": phone})
+        return {
+            "session_id": data.session_id or "default",
+            "intent": result.get("intent", "unknown"),
+            "response": result.get("response", result),
+            "workflow_status": "completed",
+            "requires_human_action": False,
+            "data": result if isinstance(result, dict) else {"result": str(result)},
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Agent request failed.") from exc
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    username: Mapped[str] = mapped_column(
+        String(32),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+
+    password_hash: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    role: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="customer",
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )

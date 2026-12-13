@@ -1,0 +1,506 @@
+﻿import React, { useState } from "react";
+import {
+  View,
+  Text,
+  Pressable,
+  StyleSheet,
+  ScrollView,
+  useWindowDimensions,
+} from "react-native";
+import { StatusBar } from "expo-status-bar";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
+
+import StoreCatalogMFE from "./src/mfes/store-catalog";
+import CurbsidePickupMFE from "./src/mfes/curbside-pickup";
+import PackageCheckMFE from "./src/mfes/package-check";
+import ExchangeMFE from "./src/mfes/exchange";
+
+import InventoryScreen from "./src/screens/InventoryScreen";
+import ReservationScreen from "./src/screens/ReservationScreen";
+import StaffScreen from "./src/screens/StaffScreen";
+import SupplierScreen from "./src/screens/SupplierScreen";
+import ChatScreen from "./src/screens/ChatScreen";
+
+const COLORS = {
+  navy: "#101B2D",
+  navyLight: "#1B2B42",
+  teal: "#0D9488",
+  tealLight: "#CCFBF1",
+  background: "#F4F7FB",
+  white: "#FFFFFF",
+  text: "#172033",
+  muted: "#788397",
+  border: "#E7ECF2",
+  sidebarText: "#AAB6C7",
+};
+
+const customerItems = [
+  { id: "catalog", label: "Store Catalog", icon: "storefront-outline" },
+  { id: "pickup", label: "Curbside Pickup", icon: "car-outline" },
+  { id: "package", label: "Package Check", icon: "package-variant-closed-check" },
+  { id: "exchange", label: "Exchange", icon: "swap-horizontal" },
+];
+
+const operationsItems = [
+  { id: "inventory", label: "Inventory", icon: "view-grid-outline" },
+  { id: "reservation", label: "Reservations", icon: "calendar-check-outline" },
+  { id: "staff", label: "Staff Dashboard", icon: "account-group-outline" },
+  { id: "supplier", label: "Suppliers", icon: "truck-outline" },
+  { id: "chat", label: "AI Assistant", icon: "robot-outline" },
+];
+
+const pageInfo: Record<string, { title: string; description: string }> = {
+  catalog: { title: "Store Catalog", description: "Discover products and check availability across stores." },
+  pickup: { title: "Curbside Pickup", description: "Manage customer arrivals and order handovers." },
+  package: { title: "Package Check", description: "Inspect package condition and record verification." },
+  exchange: { title: "Exchange", description: "Process product exchanges and item inspections." },
+  inventory: { title: "Inventory", description: "Monitor stock availability across store locations." },
+  reservation: { title: "Reservations", description: "Manage customer stock holds and reservations." },
+  staff: { title: "Staff Dashboard", description: "Store operations and fulfilment management." },
+  supplier: { title: "Suppliers", description: "Manage suppliers, purchase orders and shipments." },
+  chat: { title: "AI Assistant", description: "Retail operations assistant." },
+};
+
+export default function App() {
+  const [screen, setScreen] = useState("catalog");
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
+  const activePage = pageInfo[screen] || pageInfo.catalog;
+
+  function renderScreen() {
+    switch (screen) {
+      case "catalog": return <StoreCatalogMFE navigate={setScreen} />;
+      case "pickup": return <CurbsidePickupMFE />;
+      case "package": return <PackageCheckMFE />;
+      case "exchange": return <ExchangeMFE />;
+      case "inventory": return <InventoryScreen />;
+      case "reservation": return <ReservationScreen />;
+      case "staff": return <StaffScreen />;
+      case "supplier": return <SupplierScreen />;
+      case "chat": return <ChatScreen />;
+      default: return <StoreCatalogMFE navigate={setScreen} />;
+    }
+  }
+
+  function renderNavItem(item: { id: string; label: string; icon: string }) {
+    const active = screen === item.id;
+
+    return (
+      <Pressable
+        key={item.id}
+        onPress={() => setScreen(item.id)}
+        style={({ pressed }) => [
+          isDesktop ? styles.sideItem : styles.mobileItem,
+          active && (isDesktop ? styles.sideItemActive : styles.mobileItemActive),
+          pressed && styles.pressed,
+        ]}
+      >
+        <MaterialCommunityIcons
+          name={item.icon as any}
+          size={19}
+          color={active ? COLORS.white : (isDesktop ? COLORS.sidebarText : COLORS.muted)}
+        />
+        <Text
+          numberOfLines={1}
+          style={[
+            isDesktop ? styles.sideItemText : styles.mobileItemText,
+            active && (isDesktop ? styles.sideItemTextActive : styles.mobileItemTextActive),
+          ]}
+        >
+          {item.label}
+        </Text>
+        {isDesktop && active && <View style={styles.activeIndicator} />}
+      </Pressable>
+    );
+  }
+
+  function renderSidebar() {
+    return (
+      <View style={styles.sidebar}>
+        <View style={styles.brandArea}>
+          <View style={styles.brandIcon}>
+            <MaterialCommunityIcons name="shopping-outline" size={24} color={COLORS.white} />
+          </View>
+          <View>
+            <Text style={styles.brandName}>NEXORA</Text>
+            <Text style={styles.brandCaption}>RETAIL PLATFORM</Text>
+          </View>
+        </View>
+
+        <View style={styles.sidebarDivider} />
+
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sidebarScroll}>
+          <Text style={styles.sectionLabel}>CUSTOMER EXPERIENCE</Text>
+          {customerItems.map(renderNavItem)}
+
+          <Text style={[styles.sectionLabel, styles.operationsLabel]}>STORE OPERATIONS</Text>
+          {operationsItems.map(renderNavItem)}
+        </ScrollView>
+
+        <View style={styles.sidebarFooter}>
+          <View style={styles.avatar}>
+            <MaterialCommunityIcons name="account-outline" size={19} color={COLORS.white} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.footerTitle}>Retail Workspace</Text>
+            <Text style={styles.footerSubtitle}>Omnichannel operations</Text>
+          </View>
+          <MaterialCommunityIcons name="dots-horizontal" size={20} color={COLORS.sidebarText} />
+        </View>
+      </View>
+    );
+  }
+
+  function renderMobileNav() {
+    return (
+      <View style={styles.mobileNavArea}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mobileNav}>
+          {[...customerItems, ...operationsItems].map(renderNavItem)}
+        </ScrollView>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.app}>
+      <StatusBar style="light" />
+
+      {isDesktop && renderSidebar()}
+
+      <View style={styles.main}>
+        <View style={styles.topbar}>
+          {!isDesktop && (
+            <View style={styles.mobileBrand}>
+              <View style={styles.mobileBrandIcon}>
+                <MaterialCommunityIcons name="shopping-outline" size={20} color={COLORS.white} />
+              </View>
+              <Text style={styles.mobileBrandName}>NEXORA</Text>
+            </View>
+          )}
+
+          {isDesktop && (
+            <View style={styles.breadcrumb}>
+              <Text style={styles.breadcrumbMuted}>Workspace</Text>
+              <MaterialCommunityIcons name="chevron-right" size={16} color={COLORS.muted} />
+              <Text style={styles.breadcrumbCurrent}>{activePage.title}</Text>
+            </View>
+          )}
+
+          <View style={styles.topbarRight}>
+            <View style={styles.workspaceBadge}>
+              <View style={styles.statusDot} />
+              <Text style={styles.workspaceText}>Retail workspace</Text>
+            </View>
+            <View style={styles.topAvatar}>
+              <MaterialCommunityIcons name="account" size={19} color={COLORS.navy} />
+            </View>
+          </View>
+        </View>
+
+        {!isDesktop && renderMobileNav()}
+
+        <View style={styles.pageHeader}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.pageEyebrow}>OMNICHANNEL COMMERCE</Text>
+            <Text style={styles.pageTitle}>{activePage.title}</Text>
+            <Text style={styles.pageDescription}>{activePage.description}</Text>
+          </View>
+          <View style={styles.pageAccent}>
+            <MaterialCommunityIcons
+              name="view-dashboard-outline"
+              size={22}
+              color={COLORS.teal}
+            />
+          </View>
+        </View>
+
+        <View style={styles.contentArea}>
+          <View style={styles.contentCard}>
+            {renderScreen()}
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  app: {
+    flex: 1,
+    flexDirection: "row",
+    backgroundColor: COLORS.background,
+  },
+  sidebar: {
+    width: 250,
+    backgroundColor: COLORS.navy,
+    paddingTop: 27,
+    paddingHorizontal: 16,
+  },
+  brandArea: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 7,
+    paddingBottom: 25,
+  },
+  brandIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    backgroundColor: COLORS.teal,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  brandName: {
+    color: COLORS.white,
+    fontSize: 18,
+    fontWeight: "900",
+    letterSpacing: 1.5,
+  },
+  brandCaption: {
+    color: "#91A1B7",
+    fontSize: 9,
+    fontWeight: "700",
+    letterSpacing: 1.4,
+    marginTop: 3,
+  },
+  sidebarDivider: {
+    height: 1,
+    backgroundColor: "#29384D",
+    marginBottom: 25,
+  },
+  sidebarScroll: {
+    paddingBottom: 20,
+  },
+  sectionLabel: {
+    color: "#75869E",
+    fontSize: 9,
+    fontWeight: "800",
+    letterSpacing: 1.3,
+    marginBottom: 12,
+    marginLeft: 9,
+  },
+  operationsLabel: {
+    marginTop: 29,
+  },
+  sideItem: {
+    height: 45,
+    paddingHorizontal: 11,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderRadius: 9,
+    marginBottom: 5,
+    position: "relative",
+  },
+  sideItemActive: {
+    backgroundColor: COLORS.navyLight,
+  },
+  sideItemText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: COLORS.sidebarText,
+  },
+  sideItemTextActive: {
+    color: COLORS.white,
+    fontWeight: "800",
+  },
+  activeIndicator: {
+    width: 3,
+    height: 21,
+    borderRadius: 3,
+    backgroundColor: "#2DD4BF",
+    position: "absolute",
+    right: 0,
+  },
+  pressed: {
+    opacity: 0.75,
+  },
+  sidebarFooter: {
+    borderTopWidth: 1,
+    borderTopColor: "#29384D",
+    paddingVertical: 17,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  avatar: {
+    height: 34,
+    width: 34,
+    borderRadius: 11,
+    backgroundColor: "#33445D",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  footerTitle: {
+    color: COLORS.white,
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  footerSubtitle: {
+    color: "#8798AE",
+    fontSize: 9,
+    marginTop: 3,
+  },
+  main: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: COLORS.background,
+  },
+  topbar: {
+    minHeight: 65,
+    paddingHorizontal: 28,
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  breadcrumb: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  breadcrumbMuted: {
+    color: COLORS.muted,
+    fontSize: 12,
+  },
+  breadcrumbCurrent: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  topbarRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 15,
+  },
+  workspaceBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    backgroundColor: "#F0FDFA",
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 20,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 5,
+    backgroundColor: COLORS.teal,
+  },
+  workspaceText: {
+    color: "#0F766E",
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  topAvatar: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    backgroundColor: "#EEF2F7",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  mobileBrand: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  mobileBrandIcon: {
+    width: 31,
+    height: 31,
+    borderRadius: 9,
+    backgroundColor: COLORS.teal,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  mobileBrandName: {
+    color: COLORS.navy,
+    fontSize: 15,
+    fontWeight: "900",
+    letterSpacing: 1,
+  },
+  mobileNavArea: {
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  mobileNav: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 7,
+  },
+  mobileItem: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 9,
+    backgroundColor: "#F3F6F9",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+  },
+  mobileItemActive: {
+    backgroundColor: COLORS.teal,
+  },
+  mobileItemText: {
+    fontSize: 11,
+    color: COLORS.muted,
+    fontWeight: "700",
+  },
+  mobileItemTextActive: {
+    color: COLORS.white,
+  },
+  pageHeader: {
+    paddingHorizontal: 30,
+    paddingTop: 27,
+    paddingBottom: 23,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 15,
+  },
+  pageEyebrow: {
+    color: COLORS.teal,
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 1.5,
+    marginBottom: 7,
+  },
+  pageTitle: {
+    color: COLORS.text,
+    fontSize: 25,
+    fontWeight: "800",
+    letterSpacing: -0.7,
+  },
+  pageDescription: {
+    color: COLORS.muted,
+    fontSize: 12,
+    marginTop: 6,
+  },
+  pageAccent: {
+    width: 45,
+    height: 45,
+    borderRadius: 13,
+    backgroundColor: COLORS.tealLight,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  contentArea: {
+    flex: 1,
+    paddingHorizontal: 22,
+    paddingBottom: 22,
+    minHeight: 0,
+  },
+  contentCard: {
+    flex: 1,
+    minHeight: 0,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 15,
+    overflow: "hidden",
+  },
+});

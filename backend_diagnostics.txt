@@ -1,0 +1,4181 @@
+RETAIL PLATFORM BACKEND SOURCE
+
+
+========== backend\models.py ==========
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    String,
+    Integer,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Text,
+    UniqueConstraint,
+    CheckConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from backend.database import Base
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ============================================================
+# STORES
+# ============================================================
+
+class Store(Base):
+    __tablename__ = "stores"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    address: Mapped[str] = mapped_column(String(300), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    participates_in_exchanges: Mapped[bool] = mapped_column(
+        Boolean, default=True
+    )
+    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    inventory = relationship("Inventory", back_populates="store")
+    orders = relationship("RetailOrder", back_populates="store")
+    stock_holds = relationship("StockHold", back_populates="store")
+
+
+# ============================================================
+# PRODUCTS
+# ============================================================
+
+class Product(Base):
+    __tablename__ = "products"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    brand: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+    variants = relationship("ProductVariant", back_populates="product")
+
+
+class ProductVariant(Base):
+    __tablename__ = "product_variants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id"), nullable=False
+    )
+    sku: Mapped[str] = mapped_column(
+        String(80), unique=True, nullable=False
+    )
+    size: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    colour: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    barcode: Mapped[str | None] = mapped_column(
+        String(100), unique=True, nullable=True
+    )
+
+    product = relationship("Product", back_populates="variants")
+    inventory = relationship("Inventory", back_populates="variant")
+    order_lines = relationship("OrderLine", back_populates="variant")
+    stock_holds = relationship("StockHold", back_populates="variant")
+
+    original_exchange_lines = relationship(
+        "ExchangeLine",
+        foreign_keys="ExchangeLine.original_variant_id",
+        back_populates="original_variant",
+    )
+    replacement_exchange_lines = relationship(
+        "ExchangeLine",
+        foreign_keys="ExchangeLine.replacement_variant_id",
+        back_populates="replacement_variant",
+    )
+
+
+# ============================================================
+# INVENTORY
+# ============================================================
+
+class Inventory(Base):
+    __tablename__ = "inventory"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    store_id: Mapped[int] = mapped_column(
+        ForeignKey("stores.id"), nullable=False
+    )
+    variant_id: Mapped[int] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=False
+    )
+    on_hand: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    store = relationship("Store", back_populates="inventory")
+    variant = relationship("ProductVariant", back_populates="inventory")
+
+    @property
+    def quantity_available(self) -> int:
+        return max(0, self.on_hand - self.reserved)
+
+
+# ============================================================
+# RETAIL ORDERS
+# ============================================================
+
+class RetailOrder(Base):
+    __tablename__ = "retail_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_code: Mapped[str] = mapped_column(
+        String(60), unique=True, nullable=False
+    )
+    store_id: Mapped[int] = mapped_column(
+        ForeignKey("stores.id"), nullable=False
+    )
+    customer_phone: Mapped[str] = mapped_column(
+        String(30), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(30), default="reserved", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+    store = relationship("Store", back_populates="orders")
+    lines = relationship("OrderLine", back_populates="order")
+    stock_holds = relationship("StockHold", back_populates="order")
+    pickups = relationship("Pickup", back_populates="order")
+    exchanges = relationship("Exchange", back_populates="order")
+
+
+class OrderLine(Base):
+    __tablename__ = "order_lines"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("retail_orders.id"), nullable=False
+    )
+    variant_id: Mapped[int] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=False
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    order = relationship("RetailOrder", back_populates="lines")
+    variant = relationship("ProductVariant", back_populates="order_lines")
+
+
+# ============================================================
+# STOCK HOLDS
+# ============================================================
+
+class StockHold(Base):
+    __tablename__ = "stock_holds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("retail_orders.id"), nullable=False
+    )
+    store_id: Mapped[int] = mapped_column(
+        ForeignKey("stores.id"), nullable=False
+    )
+    variant_id: Mapped[int] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=False
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(30), default="active", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+    order = relationship("RetailOrder", back_populates="stock_holds")
+    store = relationship("Store", back_populates="stock_holds")
+    variant = relationship("ProductVariant", back_populates="stock_holds")
+
+
+# ============================================================
+# EXCHANGES
+# ============================================================
+
+class Exchange(Base):
+    __tablename__ = "exchanges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("retail_orders.id"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(30), default="created", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+    order = relationship("RetailOrder", back_populates="exchanges")
+    lines = relationship("ExchangeLine", back_populates="exchange")
+
+
+class ExchangeLine(Base):
+    __tablename__ = "exchange_lines"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    exchange_id: Mapped[int] = mapped_column(
+        ForeignKey("exchanges.id"), nullable=False
+    )
+    original_variant_id: Mapped[int] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=False
+    )
+    replacement_variant_id: Mapped[int] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=False
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    exchange = relationship("Exchange", back_populates="lines")
+    original_variant = relationship(
+        "ProductVariant",
+        foreign_keys=[original_variant_id],
+        back_populates="original_exchange_lines",
+    )
+    replacement_variant = relationship(
+        "ProductVariant",
+        foreign_keys=[replacement_variant_id],
+        back_populates="replacement_exchange_lines",
+    )
+
+
+# ============================================================
+# PICKUPS
+# ============================================================
+
+class Pickup(Base):
+    __tablename__ = "pickups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("retail_orders.id"), nullable=False
+    )
+    parking_bay: Mapped[str | None] = mapped_column(
+        String(30), nullable=True
+    )
+    vehicle: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(30), default="waiting", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+    order = relationship("RetailOrder", back_populates="pickups")
+
+
+# ============================================================
+# OUTBOX EVENTS
+# ============================================================
+
+class OutboxEvent(Base):
+    __tablename__ = "outbox_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(30), default="pending", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+# ============================================================
+# SUPPLIERS
+# ============================================================
+
+class Supplier(Base):
+    __tablename__ = "suppliers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    contact_email: Mapped[str | None] = mapped_column(
+        String(180), nullable=True
+    )
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+# ============================================================
+# PURCHASE ORDERS
+# ============================================================
+
+class PurchaseOrder(Base):
+    __tablename__ = "purchase_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    po_number: Mapped[str] = mapped_column(
+        String(60), unique=True, nullable=False
+    )
+    supplier_id: Mapped[int] = mapped_column(
+        ForeignKey("suppliers.id"), nullable=False
+    )
+    store_id: Mapped[int] = mapped_column(
+        ForeignKey("stores.id"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(30), default="open", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+    items = relationship("PurchaseOrderItem", back_populates="purchase_order")
+    shipments = relationship("SupplierShipment", back_populates="purchase_order")
+
+
+class PurchaseOrderItem(Base):
+    __tablename__ = "purchase_order_items"
+    __table_args__ = (
+        CheckConstraint("expected_quantity > 0"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    purchase_order_id: Mapped[int] = mapped_column(
+        ForeignKey("purchase_orders.id"), nullable=False
+    )
+    variant_id: Mapped[int] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=False
+    )
+    sku: Mapped[str] = mapped_column(String(80), nullable=False)
+    expected_quantity: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+
+    purchase_order = relationship(
+        "PurchaseOrder", back_populates="items"
+    )
+
+
+# ============================================================
+# SUPPLIER SHIPMENTS
+# ============================================================
+
+class SupplierShipment(Base):
+    __tablename__ = "supplier_shipments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    shipment_reference: Mapped[str] = mapped_column(
+        String(100), unique=True, nullable=False
+    )
+    purchase_order_id: Mapped[int] = mapped_column(
+        ForeignKey("purchase_orders.id"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(30), default="pending", nullable=False
+    )
+    discrepancies_json: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    received_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    purchase_order = relationship(
+        "PurchaseOrder", back_populates="shipments"
+    )
+    items = relationship("ShipmentItem", back_populates="shipment")
+    receiving_record = relationship(
+        "ReceivingRecord", back_populates="shipment", uselist=False
+    )
+
+
+class ShipmentItem(Base):
+    __tablename__ = "shipment_items"
+    __table_args__ = (
+        CheckConstraint("received_quantity > 0"),
+        CheckConstraint("damaged_quantity >= 0"),
+        CheckConstraint("damaged_quantity <= received_quantity"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    shipment_id: Mapped[int] = mapped_column(
+        ForeignKey("supplier_shipments.id"), nullable=False
+    )
+    variant_id: Mapped[int] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=False
+    )
+    sku: Mapped[str] = mapped_column(String(80), nullable=False)
+    received_quantity: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    damaged_quantity: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
+
+    shipment = relationship(
+        "SupplierShipment", back_populates="items"
+    )
+
+
+# ============================================================
+# RECEIVING RECORDS
+# ============================================================
+
+class ReceivingRecord(Base):
+    __tablename__ = "receiving_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    shipment_id: Mapped[int] = mapped_column(
+        ForeignKey("supplier_shipments.id"),
+        unique=True,
+        nullable=False,
+    )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(120), unique=True, nullable=False
+    )
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+    shipment = relationship(
+        "SupplierShipment", back_populates="receiving_record"
+    )
+
+
+
+========== backend\main.py ==========
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from backend.graphs.supervisor_graph import supervisor_graph
+from backend.integrations import (
+    initialize_integrations,
+    shutdown_integrations,
+)
+from backend.shipment_routes import router as shipment_router
+
+
+# ============================================================
+# APPLICATION LIFECYCLE
+# ============================================================
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await initialize_integrations()
+    try:
+        yield
+    finally:
+        await shutdown_integrations()
+
+
+# ============================================================
+# FASTAPI APPLICATION
+# ============================================================
+
+app = FastAPI(
+    title="Agentic Retail Click & Collect",
+    version="1.0",
+    lifespan=lifespan,
+)
+
+# Register supplier shipment and goods receiving endpoints.
+app.include_router(shipment_router)
+
+
+# ============================================================
+# REQUEST MODELS
+# ============================================================
+
+class AgentChatRequest(BaseModel):
+    message: str = Field(min_length=1)
+    phone: str | None = None
+
+
+# ============================================================
+# HEALTH CHECK
+# ============================================================
+
+@app.get("/health")
+def health():
+    return {
+        "status": "running",
+        "application": "Agentic Retail Click & Collect",
+    }
+
+
+# ============================================================
+# AGENT CHAT
+# ============================================================
+
+@app.post("/api/agent/chat")
+def agent_chat(data: AgentChatRequest):
+    try:
+        result = supervisor_graph.invoke(
+            {
+                "message": data.message,
+                "phone": data.phone,
+            }
+        )
+        return result
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Agent request failed.",
+        ) from exc
+
+
+
+========== backend\schemas.py ==========
+
+from datetime import datetime
+from enum import Enum
+from typing import Any
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    AliasChoices,
+    field_validator,
+    model_validator,
+)
+
+
+# ============================================================
+# COMMON ENUMS
+# ============================================================
+
+class ReservationStatus(str, Enum):
+    PENDING_OTP = "pending_otp"
+    ACTIVE = "ACTIVE"
+    CONVERTED = "CONVERTED"
+    CANCELLED = "CANCELLED"
+    EXPIRED = "EXPIRED"
+
+
+class ExchangeStatus(str, Enum):
+    REQUESTED = "requested"
+    RESERVED = "reserved"
+    QR_ISSUED = "qr_issued"
+    INSPECTION_PENDING = "inspection_pending"
+    ACCEPTED = "accepted"
+    COMPLETED = "completed"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+class PickupStatus(str, Enum):
+    CREATED = "created"
+    ARRIVED = "arrived"
+    SCANNING = "scanning"
+    READY_FOR_HANDOFF = "ready_for_handoff"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class InspectionStatus(str, Enum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+
+
+# ============================================================
+# COMMON SCHEMAS
+# ============================================================
+
+class APIResponse(BaseModel):
+    success: bool = True
+    message: str
+    data: dict[str, Any] | list[Any] | None = None
+
+
+class StoreResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    address: str | None = None
+    participates_in_exchanges: bool = True
+
+
+class ProductResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    brand: str
+
+
+class ProductVariantResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    product_id: int
+    sku: str
+    barcode: str | None = None
+    size: str | None = None
+    colour: str | None = None
+
+
+class InventoryResponse(BaseModel):
+    id: int
+    store_id: int
+    variant_id: int
+    on_hand: int
+    reserved: int
+    quantity_available: int = Field(ge=0)
+
+
+# ============================================================
+# CUSTOMER OTP VERIFICATION
+# ============================================================
+
+class OTPRequest(BaseModel):
+    mobile_number: str = Field(
+        min_length=10,
+        max_length=16,
+    )
+
+    @field_validator("mobile_number")
+    @classmethod
+    def validate_mobile_number(cls, value: str) -> str:
+        value = value.strip().replace(" ", "").replace("-", "")
+
+        if not value.startswith("+"):
+            raise ValueError(
+                "Mobile number must include country code"
+            )
+
+        digits = value[1:]
+
+        if not digits.isdigit() or not 8 <= len(digits) <= 15:
+            raise ValueError("Invalid mobile number")
+
+        return value
+
+
+class OTPVerifyRequest(BaseModel):
+    mobile_number: str
+    otp: str = Field(
+        min_length=4,
+        max_length=8,
+        pattern=r"^[0-9]+$",
+    )
+
+
+class OTPResponse(BaseModel):
+    success: bool
+    message: str
+    verification_token: str | None = None
+
+
+# ============================================================
+# INVENTORY SEARCH
+# ============================================================
+
+class InventorySearchRequest(BaseModel):
+    sku: str | None = None
+    product_id: int | None = Field(default=None, gt=0)
+    variant_id: int | None = Field(default=None, gt=0)
+    size: str | None = None
+    colour: str | None = None
+    city: str | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+    @model_validator(mode="after")
+    def require_product_identifier(self):
+        if not any([
+            self.sku,
+            self.product_id,
+            self.variant_id,
+        ]):
+            raise ValueError(
+                "Provide sku, product_id, or variant_id"
+            )
+
+        return self
+
+
+class StoreInventoryResult(BaseModel):
+    store: StoreResponse
+    variant: ProductVariantResponse
+    quantity_available: int = Field(ge=0)
+    distance_km: float | None = None
+
+
+class InventorySearchResponse(BaseModel):
+    results: list[StoreInventoryResult]
+
+
+# ============================================================
+# TEMPORARY STOCK RESERVATION
+# ============================================================
+
+class ReservationCreateRequest(BaseModel):
+    mobile_number: str
+    verification_token: str
+
+    store_id: int = Field(gt=0)
+    variant_id: int = Field(gt=0)
+
+    quantity: int = Field(default=1, gt=0, le=10)
+
+    hold_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=30,
+    )
+
+
+class ReservationCancelRequest(BaseModel):
+    reason: str | None = Field(
+        default=None,
+        max_length=250,
+    )
+
+
+class ReservationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    hold_code: str
+    store_id: int
+    variant_id: int
+    phone: str
+    quantity: int
+    status: ReservationStatus
+    created_at: datetime
+    expires_at: datetime
+
+
+# ============================================================
+# ORDER SCHEMAS
+# ============================================================
+
+class OrderItemRequest(BaseModel):
+    variant_id: int = Field(gt=0)
+    quantity: int = Field(gt=0, le=20)
+
+
+class OrderCreateRequest(BaseModel):
+    mobile_number: str
+    verification_token: str
+    store_id: int = Field(gt=0)
+
+    items: list[OrderItemRequest] = Field(
+        min_length=1,
+        max_length=20,
+    )
+
+
+class OrderItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    variant_id: int
+    sku: str
+    quantity: int
+
+
+class OrderResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    order_code: str
+    store_id: int
+    status: str
+
+    items: list[OrderItemResponse] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("items", "lines"),
+    )
+
+
+# ============================================================
+# CROSS-STORE EXCHANGE
+# ============================================================
+
+class ExchangeItemRequest(BaseModel):
+    original_variant_id: int = Field(gt=0)
+    replacement_variant_id: int = Field(gt=0)
+    quantity: int = Field(default=1, gt=0, le=10)
+
+
+class ExchangeCreateRequest(BaseModel):
+    order_code: str
+    mobile_number: str
+    verification_token: str
+
+    replacement_store_id: int = Field(gt=0)
+
+    items: list[ExchangeItemRequest] = Field(
+        min_length=1,
+        max_length=10,
+    )
+
+    customer_reason: str | None = Field(
+        default=None,
+        max_length=500,
+    )
+
+
+class ExchangeLineResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    original_variant_id: int
+    replacement_variant_id: int
+    quantity: int
+
+
+class ExchangeResponse(BaseModel):
+    id: int
+    exchange_code: str
+    order_code: str
+    replacement_store_id: int
+    status: ExchangeStatus
+    expires_at: datetime
+    items: list[ExchangeLineResponse] = Field(
+        default_factory=list,
+    )
+
+
+class ExchangeQRResponse(BaseModel):
+    exchange_code: str
+    qr_token: str
+    expires_at: datetime
+
+
+class ExchangeScanRequest(BaseModel):
+    qr_token: str = Field(
+        min_length=20,
+        max_length=512,
+    )
+    staff_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+
+class ExchangeInspectionRequest(BaseModel):
+    staff_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+    accepted: bool
+    inspection_notes: str | None = Field(
+        default=None,
+        max_length=500,
+    )
+
+
+class ExchangeCompleteRequest(BaseModel):
+    staff_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+    confirmed: bool
+
+
+# ============================================================
+# CURBSIDE PICKUP
+# ============================================================
+
+class PickupArrivalRequest(BaseModel):
+    order_code: str
+    mobile_number: str
+    verification_token: str
+
+    parking_bay: str = Field(
+        min_length=1,
+        max_length=30,
+    )
+
+    vehicle_make: str | None = Field(default=None, max_length=80)
+    vehicle_model: str | None = Field(default=None, max_length=80)
+    vehicle_colour: str | None = Field(default=None, max_length=50)
+    vehicle_registration: str | None = Field(default=None, max_length=20)
+
+
+class PickupArrivalResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    order_code: str
+    status: PickupStatus
+    parking_bay: str
+    arrived_at: datetime
+
+
+class PickupScanItemRequest(BaseModel):
+    barcode: str = Field(
+        min_length=1,
+        max_length=150,
+    )
+
+
+class PickupScanRequest(BaseModel):
+    staff_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    items: list[PickupScanItemRequest] = Field(
+        min_length=1,
+        max_length=30,
+    )
+
+
+class PickupScanResult(BaseModel):
+    verified: bool
+    expected_items: dict[int, int]
+    scanned_items: dict[int, int]
+    missing_items: list[str] = Field(default_factory=list)
+    unexpected_items: list[str] = Field(default_factory=list)
+    message: str
+
+
+class PickupHandoffRequest(BaseModel):
+    staff_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    customer_confirmed: bool = False
+    staff_confirmed_physical_handoff: bool = False
+
+
+class PickupResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    order_code: str
+    status: PickupStatus
+    parking_bay: str
+    arrived_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+# ============================================================
+# AGENT / CHAT
+# ============================================================
+
+class AgentChatRequest(BaseModel):
+    session_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    message: str = Field(
+        min_length=1,
+        max_length=3000,
+    )
+
+    mobile_number: str | None = None
+    verification_token: str | None = None
+
+
+class AgentChatResponse(BaseModel):
+    session_id: str
+    intent: str
+    response: str
+    workflow_status: str | None = None
+    requires_human_action: bool = False
+    data: dict[str, Any] | None = None
+
+
+# ============================================================
+# STAFF OPERATIONS
+# ============================================================
+
+class StaffActionRequest(BaseModel):
+    staff_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    notes: str | None = Field(
+        default=None,
+        max_length=500,
+    )
+
+
+class StaffActionResponse(BaseModel):
+    success: bool
+    message: str
+    status: str
+
+
+# ============================================================
+# EVENT / AUDIT SCHEMAS
+# ============================================================
+
+class DomainEvent(BaseModel):
+    event_id: str
+    event_type: str
+    occurred_at: datetime
+    aggregate_id: str
+    payload: dict[str, Any]
+
+
+class AuditLogResponse(BaseModel):
+    id: int
+    action: str
+    actor_id: str | None = None
+    created_at: datetime
+    details: dict[str, Any] | None = None
+
+
+
+========== backend\services.py ==========
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import select, func, update
+from sqlalchemy.orm import Session, selectinload
+
+from backend.models import (
+    Store,
+    Inventory,
+    ProductVariant,
+    RetailOrder,
+    Pickup,
+    Exchange,
+    ExchangeLine,
+    StockHold,
+    OutboxEvent,
+)
+
+
+# ============================================================
+# CONSTANTS
+# ============================================================
+
+HOLD_MINUTES = 15
+EXCHANGE_QR_MINUTES = 30
+
+ACTIVE_HOLD = "active"
+EXPIRED_HOLD = "expired"
+CANCELLED_HOLD = "cancelled"
+
+ORDER_READY = "ready_for_pickup"
+ORDER_COMPLETED = "completed"
+
+PICKUP_ARRIVED = "arrived"
+PICKUP_SCANNING = "scanning"
+PICKUP_READY = "ready_for_handoff"
+PICKUP_COMPLETED = "completed"
+
+EXCHANGE_RESERVED = "reserved"
+EXCHANGE_QR_ISSUED = "qr_issued"
+EXCHANGE_INSPECTION_PENDING = "inspection_pending"
+EXCHANGE_ACCEPTED = "accepted"
+EXCHANGE_COMPLETED = "completed"
+EXCHANGE_REJECTED = "rejected"
+EXCHANGE_EXPIRED = "expired"
+
+ACTIVE_EXCHANGE_STATUSES = (
+    EXCHANGE_RESERVED,
+    EXCHANGE_QR_ISSUED,
+    EXCHANGE_INSPECTION_PENDING,
+    EXCHANGE_ACCEPTED,
+    EXCHANGE_COMPLETED,
+)
+
+
+# ============================================================
+# COMMON HELPERS
+# ============================================================
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def normalize_datetime(value: datetime) -> datetime:
+    """Normalize SQLite naive datetimes to UTC-aware datetimes."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def require_record(record, message: str):
+    if record is None:
+        raise ValueError(message)
+    return record
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def add_outbox_event(
+    db: Session,
+    event_type: str,
+    aggregate_id: str | int,
+    payload: dict[str, Any],
+) -> OutboxEvent:
+    """Add a JSON-serialized event to the transactional outbox."""
+
+    event = OutboxEvent(
+        event_type=event_type,
+        aggregate_id=str(aggregate_id),
+        payload=json.dumps(payload, default=str),
+        created_at=utc_now(),
+    )
+
+    db.add(event)
+    return event
+
+
+def get_store(db: Session, store_id: int) -> Store:
+    return require_record(
+        db.get(Store, store_id),
+        "Store not found",
+    )
+
+
+def get_variant(db: Session, variant_id: int) -> ProductVariant:
+    return require_record(
+        db.get(ProductVariant, variant_id),
+        "Product variant not found",
+    )
+
+
+def get_order(db: Session, order_code: str) -> RetailOrder:
+    statement = (
+        select(RetailOrder)
+        .where(RetailOrder.order_code == order_code)
+        .options(selectinload(RetailOrder.lines))
+    )
+
+    return require_record(
+        db.execute(statement).scalar_one_or_none(),
+        "Order not found",
+    )
+
+
+def get_inventory_for_update(
+    db: Session,
+    store_id: int,
+    variant_id: int,
+) -> Inventory | None:
+    statement = (
+        select(Inventory)
+        .where(
+            Inventory.store_id == store_id,
+            Inventory.variant_id == variant_id,
+        )
+        .with_for_update()
+    )
+
+    return db.execute(statement).scalar_one_or_none()
+
+
+def _reserve_inventory(
+    db: Session,
+    store_id: int,
+    variant_id: int,
+    quantity: int,
+) -> bool:
+    """
+    Atomically reserve stock.
+
+    Conditional UPDATE is important because SQLite does not
+    enforce SELECT FOR UPDATE row locking.
+    """
+
+    result = db.execute(
+        update(Inventory)
+        .where(
+            Inventory.store_id == store_id,
+            Inventory.variant_id == variant_id,
+            Inventory.on_hand - Inventory.reserved >= quantity,
+        )
+        .values(reserved=Inventory.reserved + quantity)
+    )
+
+    return result.rowcount == 1
+
+
+def _release_inventory(
+    db: Session,
+    store_id: int,
+    variant_id: int,
+    quantity: int,
+) -> bool:
+    """Release a reservation without changing physical stock."""
+
+    result = db.execute(
+        update(Inventory)
+        .where(
+            Inventory.store_id == store_id,
+            Inventory.variant_id == variant_id,
+            Inventory.reserved >= quantity,
+        )
+        .values(reserved=Inventory.reserved - quantity)
+    )
+
+    return result.rowcount == 1
+
+
+def _consume_reserved_inventory(
+    db: Session,
+    store_id: int,
+    variant_id: int,
+    quantity: int,
+) -> bool:
+    """Consume reserved stock after a completed transaction."""
+
+    result = db.execute(
+        update(Inventory)
+        .where(
+            Inventory.store_id == store_id,
+            Inventory.variant_id == variant_id,
+            Inventory.on_hand >= quantity,
+            Inventory.reserved >= quantity,
+        )
+        .values(
+            on_hand=Inventory.on_hand - quantity,
+            reserved=Inventory.reserved - quantity,
+        )
+    )
+
+    return result.rowcount == 1
+
+
+def _release_exchange_inventory(
+    db: Session,
+    exchange: Exchange,
+) -> None:
+    """Release all replacement reservations for an exchange."""
+
+    for line in exchange.lines:
+        released = _release_inventory(
+            db,
+            exchange.replacement_store_id,
+            line.replacement_variant_id,
+            line.quantity,
+        )
+
+        if not released:
+            raise RuntimeError(
+                "Could not release exchange reservation. "
+                "Inventory reservation may be inconsistent."
+            )
+
+
+def _get_previous_exchange_quantities(
+    db: Session,
+    order_code: str,
+) -> dict[int, int]:
+    """Calculate original quantities already exchanged or reserved."""
+
+    statement = (
+        select(Exchange, ExchangeLine)
+        .join(
+            ExchangeLine,
+            ExchangeLine.exchange_id == Exchange.id,
+        )
+        .where(
+            Exchange.original_order_code == order_code,
+            Exchange.status.in_(ACTIVE_EXCHANGE_STATUSES),
+        )
+    )
+
+    results = db.execute(statement).all()
+
+    totals: dict[int, int] = {}
+
+    for exchange, line in results:
+        variant_id = line.original_variant_id
+        totals[variant_id] = totals.get(variant_id, 0) + line.quantity
+
+    return totals
+
+
+# ============================================================
+# INVENTORY AVAILABILITY
+# ============================================================
+
+def get_available_quantity(
+    db: Session,
+    store_id: int,
+    variant_id: int,
+) -> int:
+    """Return physical stock minus all current reservations."""
+
+    inventory = db.execute(
+        select(Inventory).where(
+            Inventory.store_id == store_id,
+            Inventory.variant_id == variant_id,
+        )
+    ).scalar_one_or_none()
+
+    if inventory is None:
+        return 0
+
+    return max(0, inventory.on_hand - inventory.reserved)
+
+
+def search_inventory(
+    db: Session,
+    variant_id: int | None = None,
+    city: str | None = None,
+) -> list[dict]:
+    """
+    Search active stores for available inventory.
+
+    variant_id omitted: search all variants.
+    city supplied: filter by city.
+    """
+
+    statement = (
+        select(Inventory, Store, ProductVariant)
+        .join(Store, Store.id == Inventory.store_id)
+        .join(
+            ProductVariant,
+            ProductVariant.id == Inventory.variant_id,
+        )
+        .where(
+            Inventory.on_hand > Inventory.reserved,
+            Store.active.is_(True),
+        )
+    )
+
+    if variant_id is not None:
+        statement = statement.where(
+            Inventory.variant_id == variant_id
+        )
+
+    if city and city.strip():
+        statement = statement.where(
+            func.lower(Store.city) == city.strip().lower()
+        )
+
+    results = db.execute(statement).all()
+
+    return [
+        {
+            "store_id": store.id,
+            "store_name": store.name,
+            "city": store.city,
+            "variant_id": variant.id,
+            "sku": variant.sku,
+            "size": variant.size,
+            "colour": variant.colour,
+            "quantity_available": max(
+                0,
+                inventory.on_hand - inventory.reserved,
+            ),
+        }
+        for inventory, store, variant in results
+    ]
+
+
+# ============================================================
+# STOCK HOLD EXPIRATION
+# ============================================================
+
+def expire_stock_holds(db: Session) -> int:
+    """Expire active holds and release their reservations."""
+
+    now = utc_now()
+
+    try:
+        holds = db.execute(
+            select(StockHold)
+            .where(
+                StockHold.status == ACTIVE_HOLD,
+                StockHold.expires_at <= now,
+            )
+            .order_by(StockHold.id.asc())
+            .with_for_update()
+        ).scalars().all()
+
+        released_count = 0
+
+        for hold in holds:
+            released = _release_inventory(
+                db,
+                hold.store_id,
+                hold.variant_id,
+                hold.quantity,
+            )
+
+            if not released:
+                raise RuntimeError(
+                    f"Unable to release stock hold {hold.id}"
+                )
+
+            hold.status = EXPIRED_HOLD
+
+            add_outbox_event(
+                db,
+                "stock_hold.expired",
+                hold.id,
+                {
+                    "hold_id": hold.id,
+                    "store_id": hold.store_id,
+                    "variant_id": hold.variant_id,
+                    "quantity": hold.quantity,
+                },
+            )
+
+            released_count += 1
+
+        db.commit()
+        return released_count
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# CREATE TEMPORARY STOCK HOLD
+# ============================================================
+
+def reserve_stock(
+    db: Session,
+    store_id: int,
+    variant_id: int,
+    quantity: int,
+    verified_mobile_number: str,
+    hold_minutes: int = HOLD_MINUTES,
+) -> StockHold:
+    """Reserve stock for an OTP-verified customer."""
+
+    if quantity <= 0:
+        raise ValueError("Quantity must be greater than zero")
+
+    if not verified_mobile_number:
+        raise ValueError("Verified mobile number is required")
+
+    if not 1 <= hold_minutes <= 30:
+        raise ValueError(
+            "Hold duration must be between 1 and 30 minutes"
+        )
+
+    try:
+        store = get_store(db, store_id)
+
+        if not store.active:
+            raise ValueError("Store is inactive")
+
+        get_variant(db, variant_id)
+
+        if not _reserve_inventory(
+            db,
+            store_id,
+            variant_id,
+            quantity,
+        ):
+            raise ValueError("Insufficient stock")
+
+        now = utc_now()
+
+        hold = StockHold(
+            hold_code=f"H-{secrets.token_hex(6).upper()}",
+            store_id=store_id,
+            variant_id=variant_id,
+            phone=verified_mobile_number,
+            quantity=quantity,
+            status=ACTIVE_HOLD,
+            created_at=now,
+            expires_at=now + timedelta(minutes=hold_minutes),
+        )
+
+        db.add(hold)
+        db.flush()
+
+        add_outbox_event(
+            db,
+            "stock_hold.created",
+            hold.id,
+            {
+                "hold_id": hold.id,
+                "hold_code": hold.hold_code,
+                "store_id": store_id,
+                "variant_id": variant_id,
+                "quantity": quantity,
+                "phone": verified_mobile_number,
+                "expires_at": hold.expires_at.isoformat(),
+            },
+        )
+
+        db.commit()
+        db.refresh(hold)
+
+        return hold
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# CANCEL STOCK HOLD
+# ============================================================
+
+def cancel_stock_hold(
+    db: Session,
+    hold_id: int,
+    verified_mobile_number: str,
+) -> StockHold:
+    """Cancel a customer's active hold and release its reservation."""
+
+    try:
+        hold = db.execute(
+            select(StockHold)
+            .where(StockHold.id == hold_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        require_record(hold, "Stock hold not found")
+
+        if hold.phone != verified_mobile_number:
+            raise ValueError("You cannot cancel this hold")
+
+        if hold.status != ACTIVE_HOLD:
+            raise ValueError("This hold is no longer active")
+
+        if normalize_datetime(hold.expires_at) <= utc_now():
+            released = _release_inventory(
+                db,
+                hold.store_id,
+                hold.variant_id,
+                hold.quantity,
+            )
+
+            if not released:
+                raise RuntimeError("Unable to release expired hold")
+
+            hold.status = EXPIRED_HOLD
+
+            add_outbox_event(
+                db,
+                "stock_hold.expired",
+                hold.id,
+                {"hold_id": hold.id},
+            )
+
+            db.commit()
+            db.refresh(hold)
+            raise ValueError("This hold has expired")
+
+        released = _release_inventory(
+            db,
+            hold.store_id,
+            hold.variant_id,
+            hold.quantity,
+        )
+
+        if not released:
+            raise RuntimeError("Unable to release stock reservation")
+
+        hold.status = CANCELLED_HOLD
+
+        add_outbox_event(
+            db,
+            "stock_hold.cancelled",
+            hold.id,
+            {
+                "hold_id": hold.id,
+                "store_id": hold.store_id,
+                "variant_id": hold.variant_id,
+                "quantity": hold.quantity,
+            },
+        )
+
+        db.commit()
+        db.refresh(hold)
+
+        return hold
+
+    except ValueError as exc:
+        if db.in_transaction():
+            db.rollback()
+        raise exc
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# EXCHANGE REQUEST
+# ============================================================
+
+def create_exchange(
+    db: Session,
+    order_code: str,
+    verified_mobile_number: str,
+    replacement_store_id: int,
+    items: list[dict],
+) -> tuple[Exchange, str]:
+    """
+    Create a multi-line exchange and reserve replacement stock.
+
+    The original order must belong to the verified customer.
+    The exchange stores only the hash of its QR token.
+    """
+
+    if not items:
+        raise ValueError("At least one exchange item is required")
+
+    if len(items) > 10:
+        raise ValueError("Too many exchange items")
+
+    try:
+        order = get_order(db, order_code)
+
+        if order.customer_phone != verified_mobile_number:
+            raise ValueError("Order does not belong to this customer")
+
+        if order.status not in {
+            ORDER_READY,
+            ORDER_COMPLETED,
+        }:
+            raise ValueError("Order is not eligible for exchange")
+
+        store = get_store(db, replacement_store_id)
+
+        if not store.active:
+            raise ValueError("Selected store is inactive")
+
+        if not store.participates_in_exchanges:
+            raise ValueError(
+                "Selected store does not support exchanges"
+            )
+
+        ordered_quantities: dict[int, int] = {}
+
+        for order_line in order.lines:
+            variant_id = order_line.variant_id
+            ordered_quantities[variant_id] = (
+                ordered_quantities.get(variant_id, 0)
+                + order_line.quantity
+            )
+
+        previously_exchanged = _get_previous_exchange_quantities(
+            db,
+            order_code,
+        )
+
+        requested_originals: dict[int, int] = {}
+        normalized_items = []
+
+        for item in items:
+            original_variant_id = int(
+                item["original_variant_id"]
+            )
+            replacement_variant_id = int(
+                item["replacement_variant_id"]
+            )
+            quantity = int(item["quantity"])
+
+            if quantity <= 0:
+                raise ValueError(
+                    "Exchange quantity must be positive"
+                )
+
+            get_variant(db, original_variant_id)
+            get_variant(db, replacement_variant_id)
+
+            requested_originals[original_variant_id] = (
+                requested_originals.get(
+                    original_variant_id, 0
+                ) + quantity
+            )
+
+            normalized_items.append(
+                {
+                    "original_variant_id": original_variant_id,
+                    "replacement_variant_id": replacement_variant_id,
+                    "quantity": quantity,
+                }
+            )
+
+        for variant_id, requested in requested_originals.items():
+            remaining = (
+                ordered_quantities.get(variant_id, 0)
+                - previously_exchanged.get(variant_id, 0)
+            )
+
+            if requested > remaining:
+                raise ValueError(
+                    f"Exchange quantity exceeds remaining "
+                    f"eligible quantity for variant {variant_id}"
+                )
+
+        required_quantities: dict[int, int] = {}
+
+        for item in normalized_items:
+            variant_id = item["replacement_variant_id"]
+            required_quantities[variant_id] = (
+                required_quantities.get(variant_id, 0)
+                + item["quantity"]
+            )
+
+        # Deterministic order reduces deadlock risk on PostgreSQL.
+        for variant_id in sorted(required_quantities):
+            quantity = required_quantities[variant_id]
+
+            if not _reserve_inventory(
+                db,
+                replacement_store_id,
+                variant_id,
+                quantity,
+            ):
+                raise ValueError(
+                    f"Insufficient replacement stock "
+                    f"for variant {variant_id}"
+                )
+
+        first_item = normalized_items[0]
+        now = utc_now()
+        raw_qr_token = secrets.token_urlsafe(32)
+
+        exchange = Exchange(
+            exchange_code=f"EX-{secrets.token_hex(6).upper()}",
+            original_order_code=order_code,
+            original_variant_id=first_item["original_variant_id"],
+            replacement_variant_id=first_item["replacement_variant_id"],
+            replacement_store_id=replacement_store_id,
+            quantity=first_item["quantity"],
+            status=EXCHANGE_QR_ISSUED,
+            token_hash=hash_token(raw_qr_token),
+            token_expires_at=now + timedelta(
+                minutes=EXCHANGE_QR_MINUTES
+            ),
+            token_used=False,
+        )
+
+        db.add(exchange)
+        db.flush()
+
+        for item in normalized_items:
+            db.add(
+                ExchangeLine(
+                    exchange_id=exchange.id,
+                    original_variant_id=item["original_variant_id"],
+                    replacement_variant_id=item[
+                        "replacement_variant_id"
+                    ],
+                    quantity=item["quantity"],
+                )
+            )
+
+        add_outbox_event(
+            db,
+            "exchange.qr_issued",
+            exchange.id,
+            {
+                "exchange_id": exchange.id,
+                "exchange_code": exchange.exchange_code,
+                "original_order_code": order_code,
+                "replacement_store_id": replacement_store_id,
+                "items": normalized_items,
+            },
+        )
+
+        db.commit()
+        db.refresh(exchange)
+
+        return exchange, raw_qr_token
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# EXCHANGE QR SCAN
+# ============================================================
+
+def scan_exchange_qr(
+    db: Session,
+    qr_token: str,
+    staff_id: str,
+) -> Exchange:
+    """Validate a single-use QR token and begin physical inspection."""
+
+    if not qr_token:
+        raise ValueError("QR token is required")
+
+    if not staff_id:
+        raise ValueError("Staff ID is required")
+
+    try:
+        token_hash = hash_token(qr_token)
+
+        exchange = db.execute(
+            select(Exchange)
+            .where(Exchange.token_hash == token_hash)
+            .options(selectinload(Exchange.lines))
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        require_record(exchange, "Invalid exchange QR code")
+
+        if exchange.status != EXCHANGE_QR_ISSUED:
+            raise ValueError(
+                "QR code has already been used or invalidated"
+            )
+
+        if exchange.token_used:
+            raise ValueError("QR code has already been used")
+
+        if normalize_datetime(exchange.token_expires_at) <= utc_now():
+            _release_exchange_inventory(db, exchange)
+
+            exchange.status = EXCHANGE_EXPIRED
+            exchange.token_used = True
+
+            add_outbox_event(
+                db,
+                "exchange.expired",
+                exchange.id,
+                {"exchange_id": exchange.id},
+            )
+
+            db.commit()
+            raise ValueError("Exchange QR code has expired")
+
+        exchange.token_used = True
+        exchange.status = EXCHANGE_INSPECTION_PENDING
+
+        add_outbox_event(
+            db,
+            "exchange.qr_scanned",
+            exchange.id,
+            {
+                "exchange_id": exchange.id,
+                "staff_id": staff_id,
+            },
+        )
+
+        db.commit()
+        db.refresh(exchange)
+
+        return exchange
+
+    except Exception:
+        if db.in_transaction():
+            db.rollback()
+        raise
+
+
+# ============================================================
+# EXCHANGE INSPECTION
+# ============================================================
+
+def inspect_exchange_item(
+    db: Session,
+    exchange_id: int,
+    staff_id: str,
+    accepted: bool,
+    inspection_notes: str | None = None,
+) -> Exchange:
+    """
+    Record inspection of the returned item.
+
+    The QR expiration is not reapplied after a successful scan.
+    A rejected exchange releases replacement reservations.
+    """
+
+    if not staff_id:
+        raise ValueError("Staff ID is required")
+
+    try:
+        exchange = db.execute(
+            select(Exchange)
+            .where(Exchange.id == exchange_id)
+            .options(selectinload(Exchange.lines))
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        require_record(exchange, "Exchange not found")
+
+        if exchange.status != EXCHANGE_INSPECTION_PENDING:
+            raise ValueError(
+                "Exchange is not awaiting inspection"
+            )
+
+        exchange.inspection_notes = inspection_notes
+        exchange.inspected_by = staff_id
+
+        if accepted:
+            exchange.status = EXCHANGE_ACCEPTED
+            event_type = "exchange.item_accepted"
+
+        else:
+            _release_exchange_inventory(db, exchange)
+
+            exchange.status = EXCHANGE_REJECTED
+            event_type = "exchange.item_rejected"
+
+        add_outbox_event(
+            db,
+            event_type,
+            exchange.id,
+            {
+                "exchange_id": exchange.id,
+                "staff_id": staff_id,
+                "accepted": accepted,
+                "inspection_notes": inspection_notes,
+            },
+        )
+
+        db.commit()
+        db.refresh(exchange)
+
+        return exchange
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# COMPLETE EXCHANGE
+# ============================================================
+
+def complete_exchange(
+    db: Session,
+    exchange_id: int,
+    staff_id: str,
+    confirmed: bool,
+) -> Exchange:
+    """
+    Complete an accepted exchange.
+
+    Replacement physical stock and its reservation are both
+    decremented. Returned original stock is NOT automatically
+    added to inventory; it must follow a separate restocking policy.
+    """
+
+    if not confirmed:
+        raise ValueError("Staff confirmation is required")
+
+    if not staff_id:
+        raise ValueError("Staff ID is required")
+
+    try:
+        exchange = db.execute(
+            select(Exchange)
+            .where(Exchange.id == exchange_id)
+            .options(selectinload(Exchange.lines))
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        require_record(exchange, "Exchange not found")
+
+        if exchange.status != EXCHANGE_ACCEPTED:
+            raise ValueError(
+                "Exchange must pass inspection before completion"
+            )
+
+        for line in exchange.lines:
+            consumed = _consume_reserved_inventory(
+                db,
+                exchange.replacement_store_id,
+                line.replacement_variant_id,
+                line.quantity,
+            )
+
+            if not consumed:
+                raise RuntimeError(
+                    "Replacement stock reservation is inconsistent"
+                )
+
+        exchange.status = EXCHANGE_COMPLETED
+        exchange.completed_by = staff_id
+        exchange.completed_at = utc_now()
+
+        add_outbox_event(
+            db,
+            "exchange.completed",
+            exchange.id,
+            {
+                "exchange_id": exchange.id,
+                "staff_id": staff_id,
+                "completed_at": exchange.completed_at.isoformat(),
+            },
+        )
+
+        db.commit()
+        db.refresh(exchange)
+
+        return exchange
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# CURBSIDE ARRIVAL
+# ============================================================
+
+def arrive(
+    db: Session,
+    order_code: str,
+    verified_mobile_number: str,
+    parking_bay: str,
+    vehicle_details: dict | None = None,
+) -> Pickup:
+    """Register an OTP-verified customer's curbside arrival."""
+
+    if not parking_bay or not parking_bay.strip():
+        raise ValueError("Parking bay is required")
+
+    try:
+        order = get_order(db, order_code)
+
+        if order.customer_phone != verified_mobile_number:
+            raise ValueError(
+                "Order does not belong to this customer"
+            )
+
+        if order.status != ORDER_READY:
+            raise ValueError("Order is not ready for pickup")
+
+        existing = db.execute(
+            select(Pickup)
+            .where(
+                Pickup.order_code == order_code,
+                Pickup.status.in_(
+                    [
+                        PICKUP_ARRIVED,
+                        PICKUP_SCANNING,
+                        PICKUP_READY,
+                    ]
+                ),
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        if existing:
+            raise ValueError(
+                "An active pickup already exists"
+            )
+
+        pickup = Pickup(
+            order_code=order_code,
+            status=PICKUP_ARRIVED,
+            parking_bay=parking_bay.strip(),
+            vehicle=json.dumps(
+                vehicle_details or {},
+                default=str,
+            ),
+            arrived_at=utc_now(),
+            verification_passed=False,
+            scanned_items_json="[]",
+        )
+
+        db.add(pickup)
+        db.flush()
+
+        add_outbox_event(
+            db,
+            "pickup.customer_arrived",
+            pickup.id,
+            {
+                "pickup_id": pickup.id,
+                "order_code": order_code,
+                "parking_bay": parking_bay,
+            },
+        )
+
+        db.commit()
+        db.refresh(pickup)
+
+        return pickup
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# CURBSIDE BARCODE SCANNING
+# ============================================================
+
+def verify_pickup_scan(
+    db: Session,
+    order_code: str,
+    scanned_barcodes: list[str],
+    staff_id: str,
+) -> dict:
+    """
+    Compare scanned barcodes against the order.
+
+    Repeated barcodes count as multiple units.
+    Unknown barcodes are treated as unexpected items.
+    The verification result is persisted on the Pickup record.
+    """
+
+    if not scanned_barcodes:
+        raise ValueError("At least one barcode must be scanned")
+
+    if not staff_id:
+        raise ValueError("Staff ID is required")
+
+    cleaned_barcodes = [
+        barcode.strip()
+        for barcode in scanned_barcodes
+        if barcode and barcode.strip()
+    ]
+
+    if not cleaned_barcodes:
+        raise ValueError("No valid barcodes were supplied")
+
+    try:
+        order = get_order(db, order_code)
+
+        pickup = db.execute(
+            select(Pickup)
+            .where(Pickup.order_code == order_code)
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        require_record(pickup, "Pickup arrival not found")
+
+        if pickup.status not in {
+            PICKUP_ARRIVED,
+            PICKUP_SCANNING,
+        }:
+            raise ValueError(
+                "Pickup is not ready for scanning"
+            )
+
+        expected: dict[int, int] = {}
+
+        for line in order.lines:
+            expected[line.variant_id] = (
+                expected.get(line.variant_id, 0)
+                + line.quantity
+            )
+
+        variants = db.execute(
+            select(ProductVariant).where(
+                ProductVariant.barcode.in_(cleaned_barcodes)
+            )
+        ).scalars().all()
+
+        barcode_to_variant = {
+            variant.barcode: variant.id
+            for variant in variants
+        }
+
+        scanned: dict[int, int] = {}
+        unknown_barcodes = []
+
+        for barcode in cleaned_barcodes:
+            variant_id = barcode_to_variant.get(barcode)
+
+            if variant_id is None:
+                unknown_barcodes.append(barcode)
+                continue
+
+            scanned[variant_id] = (
+                scanned.get(variant_id, 0) + 1
+            )
+
+        missing = []
+
+        for variant_id, expected_quantity in expected.items():
+            scanned_quantity = scanned.get(variant_id, 0)
+
+            if scanned_quantity < expected_quantity:
+                missing.append(
+                    {
+                        "variant_id": variant_id,
+                        "quantity_missing": (
+                            expected_quantity - scanned_quantity
+                        ),
+                    }
+                )
+
+        unexpected = []
+
+        for variant_id, scanned_quantity in scanned.items():
+            expected_quantity = expected.get(variant_id, 0)
+
+            if scanned_quantity > expected_quantity:
+                unexpected.append(
+                    {
+                        "variant_id": variant_id,
+                        "quantity_unexpected": (
+                            scanned_quantity - expected_quantity
+                        ),
+                    }
+                )
+
+        verified = (
+            not missing
+            and not unexpected
+            and not unknown_barcodes
+        )
+
+        pickup.verification_passed = verified
+        pickup.scanned_items_json = json.dumps(
+            {
+                "barcodes": cleaned_barcodes,
+                "scanned_quantities": scanned,
+                "unknown_barcodes": unknown_barcodes,
+                "missing_items": missing,
+                "unexpected_items": unexpected,
+            }
+        )
+
+        pickup.status = (
+            PICKUP_READY if verified else PICKUP_SCANNING
+        )
+
+        add_outbox_event(
+            db,
+            "pickup.items_scanned",
+            pickup.id,
+            {
+                "pickup_id": pickup.id,
+                "order_code": order_code,
+                "staff_id": staff_id,
+                "verified": verified,
+                "missing_items": missing,
+                "unexpected_items": unexpected,
+                "unknown_barcodes": unknown_barcodes,
+            },
+        )
+
+        db.commit()
+
+        return {
+            "verified": verified,
+            "expected_items": expected,
+            "scanned_items": scanned,
+            "missing_items": missing,
+            "unexpected_items": unexpected,
+            "unknown_barcodes": unknown_barcodes,
+            "message": (
+                "All items verified. Staff may proceed with physical handoff."
+                if verified
+                else (
+                    "Item mismatch. Handoff blocked. "
+                    "Rescan or resolve the mismatch."
+                )
+            ),
+        }
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# CURBSIDE PHYSICAL HANDOFF
+# ============================================================
+
+def complete_handoff(
+    db: Session,
+    order_code: str,
+    staff_id: str,
+    staff_confirmed_physical_handoff: bool,
+) -> Pickup:
+    """Complete pickup after barcode verification and staff handoff."""
+
+    if not staff_confirmed_physical_handoff:
+        raise ValueError(
+            "Staff must confirm that the physical handoff occurred"
+        )
+
+    if not staff_id:
+        raise ValueError("Staff ID is required")
+
+    try:
+        order = db.execute(
+            select(RetailOrder)
+            .where(RetailOrder.order_code == order_code)
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        require_record(order, "Order not found")
+
+        pickup = db.execute(
+            select(Pickup)
+            .where(Pickup.order_code == order_code)
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        require_record(pickup, "Pickup not found")
+
+        if pickup.status != PICKUP_READY:
+            raise ValueError(
+                "All items must be verified before handoff"
+            )
+
+        if not pickup.verification_passed:
+            raise ValueError(
+                "Pickup verification has not passed"
+            )
+
+        if order.status != ORDER_READY:
+            raise ValueError(
+                "Order is not ready for handoff"
+            )
+
+        pickup.status = PICKUP_COMPLETED
+        pickup.completed_at = utc_now()
+        pickup.staff_handoff_by = staff_id
+
+        order.status = ORDER_COMPLETED
+
+        add_outbox_event(
+            db,
+            "pickup.completed",
+            pickup.id,
+            {
+                "pickup_id": pickup.id,
+                "order_code": order_code,
+                "staff_id": staff_id,
+                "completed_at": pickup.completed_at.isoformat(),
+            },
+        )
+
+        db.commit()
+        db.refresh(pickup)
+
+        return pickup
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ============================================================
+# ACTIVE CURBSIDE PICKUPS
+# ============================================================
+
+def get_active_pickups(db: Session) -> list[Pickup]:
+    """Return active curbside arrivals for the staff dashboard."""
+
+    statement = (
+        select(Pickup)
+        .where(
+            Pickup.status.in_(
+                [
+                    PICKUP_ARRIVED,
+                    PICKUP_SCANNING,
+                    PICKUP_READY,
+                ]
+            )
+        )
+        .order_by(Pickup.arrived_at.asc())
+    )
+
+    return list(
+        db.execute(statement).scalars().all()
+    )
+
+
+
+========== backend\integrations.py ==========
+
+from __future__ import annotations
+
+import logging
+from contextlib import suppress
+from typing import Any
+
+from redis.asyncio import Redis
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from backend.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+# ============================================================
+# INTEGRATION CLIENTS
+# ============================================================
+
+redis_client: Redis | None = None
+
+mongo_client: AsyncIOMotorClient | None = None
+
+mongo_database: Any | None = None
+
+kafka_producer: Any | None = None
+
+mcp_session: Any | None = None
+mcp_exit_stack: Any | None = None
+
+groq_client: Any | None = None
+
+
+# ============================================================
+# GROQ
+# ============================================================
+
+def get_groq_client():
+    """Initialize Groq client only when an API key is configured."""
+
+    global groq_client
+
+    if not settings.groq_api_key:
+        logger.warning("Groq API key is not configured.")
+        return None
+
+    if groq_client is None:
+        try:
+            from groq import Groq
+
+            groq_client = Groq(
+                api_key=settings.groq_api_key
+            )
+
+        except Exception:
+            logger.exception("Groq initialization failed.")
+            return None
+
+    return groq_client
+
+
+async def ask_groq(
+    prompt: str,
+    system_prompt: str = "You are a helpful retail shopping assistant.",
+) -> str:
+    """Send a prompt to Groq."""
+
+    client = get_groq_client()
+
+    if client is None:
+        raise RuntimeError("Groq is unavailable.")
+
+    response = await __import__("asyncio").to_thread(
+        client.chat.completions.create,
+        model=settings.groq_model,
+        messages=[
+            {
+                "role": "system",
+                "content": system_prompt,
+            },
+            {
+                "role": "user",
+                "content": prompt,
+            },
+        ],
+        temperature=0.2,
+    )
+
+    return response.choices[0].message.content or ""
+
+
+# ============================================================
+# REDIS
+# ============================================================
+
+async def connect_redis() -> None:
+    """Connect to Redis."""
+
+    global redis_client
+
+    if not settings.redis_url:
+        logger.warning("Redis URL is not configured.")
+        return
+
+    try:
+        redis_client = Redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=3,
+        )
+
+        await redis_client.ping()
+
+        logger.info("Redis connected successfully.")
+
+    except Exception:
+        logger.exception("Redis connection failed.")
+
+        if redis_client is not None:
+            with suppress(Exception):
+                await redis_client.aclose()
+
+        redis_client = None
+
+
+# ============================================================
+# MONGODB
+# ============================================================
+
+async def connect_mongodb() -> None:
+    """Connect to MongoDB."""
+
+    global mongo_client, mongo_database
+
+    if not settings.mongodb_url:
+        logger.warning("MongoDB URL is not configured.")
+        return
+
+    try:
+        mongo_client = AsyncIOMotorClient(
+            settings.mongodb_url,
+            serverSelectionTimeoutMS=3000,
+        )
+
+        await mongo_client.admin.command("ping")
+
+        mongo_database = mongo_client[
+            settings.mongodb_database
+        ]
+
+        logger.info("MongoDB connected successfully.")
+
+    except Exception:
+        logger.exception("MongoDB connection failed.")
+
+        if mongo_client is not None:
+            with suppress(Exception):
+                mongo_client.close()
+
+        mongo_client = None
+        mongo_database = None
+
+
+# ============================================================
+# KAFKA
+# ============================================================
+
+async def connect_kafka() -> None:
+    """Connect to Kafka only when explicitly enabled."""
+
+    global kafka_producer
+
+    if not settings.kafka_enabled:
+        logger.info("Kafka is disabled.")
+        return
+
+    if not settings.kafka_bootstrap_servers:
+        logger.warning(
+            "Kafka is enabled but bootstrap servers are missing."
+        )
+        return
+
+    try:
+        from aiokafka import AIOKafkaProducer
+
+        kafka_producer = AIOKafkaProducer(
+            bootstrap_servers=settings.kafka_bootstrap_servers,
+            value_serializer=lambda value: __import__("json").dumps(
+                value
+            ).encode("utf-8"),
+        )
+
+        await kafka_producer.start()
+
+        logger.info("Kafka connected successfully.")
+
+    except Exception:
+        logger.exception("Kafka connection failed.")
+
+        if kafka_producer is not None:
+            with suppress(Exception):
+                await kafka_producer.stop()
+
+        kafka_producer = None
+
+
+# ============================================================
+# MCP
+# ============================================================
+
+async def connect_mcp() -> None:
+    """Connect to an optional MCP server."""
+
+    global mcp_session, mcp_exit_stack
+
+    if not settings.mcp_server_command:
+        logger.info("MCP server command is not configured.")
+        return
+
+    try:
+        from contextlib import AsyncExitStack
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        mcp_exit_stack = AsyncExitStack()
+        await mcp_exit_stack.__aenter__()
+
+        server_params = StdioServerParameters(
+            command=settings.mcp_server_command,
+            args=settings.mcp_server_args,
+        )
+
+        read_stream, write_stream = await mcp_exit_stack.enter_async_context(
+            stdio_client(server_params)
+        )
+
+        mcp_session = await mcp_exit_stack.enter_async_context(
+            ClientSession(read_stream, write_stream)
+        )
+
+        await mcp_session.initialize()
+
+        logger.info("MCP server connected successfully.")
+
+    except Exception:
+        logger.exception("MCP connection failed.")
+
+        if mcp_exit_stack is not None:
+            with suppress(Exception):
+                await mcp_exit_stack.aclose()
+
+        mcp_exit_stack = None
+        mcp_session = None
+
+
+# ============================================================
+# INITIALIZE ALL INTEGRATIONS
+# ============================================================
+
+async def initialize_integrations() -> None:
+    """
+    Initialize optional integrations.
+
+    Individual integration failures are logged and do not
+    prevent the application from starting.
+    """
+
+    logger.info("Initializing integrations.")
+
+    await connect_redis()
+    await connect_mongodb()
+    await connect_kafka()
+    await connect_mcp()
+
+    logger.info("Integration initialization finished.")
+
+
+# ============================================================
+# SHUTDOWN ALL INTEGRATIONS
+# ============================================================
+
+async def shutdown_integrations() -> None:
+    """Close all initialized integration clients."""
+
+    global redis_client
+    global mongo_client
+    global mongo_database
+    global kafka_producer
+    global mcp_session
+    global mcp_exit_stack
+
+    logger.info("Shutting down integrations.")
+
+    if mcp_exit_stack is not None:
+        with suppress(Exception):
+            await mcp_exit_stack.aclose()
+
+    mcp_exit_stack = None
+    mcp_session = None
+
+    if kafka_producer is not None:
+        with suppress(Exception):
+            await kafka_producer.stop()
+
+    kafka_producer = None
+
+    if redis_client is not None:
+        with suppress(Exception):
+            await redis_client.aclose()
+
+    redis_client = None
+
+    if mongo_client is not None:
+        with suppress(Exception):
+            mongo_client.close()
+
+    mongo_client = None
+    mongo_database = None
+
+    logger.info("Integration shutdown completed.")
+
+
+
+========== backend\otp.py ==========
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+import logging
+import re
+
+from typing import Literal
+
+from redis.asyncio import Redis
+
+from backend.config import settings
+from backend import integrations
+
+
+logger = logging.getLogger(__name__)
+
+
+# ============================================================
+# OTP CONFIGURATION
+# ============================================================
+
+OTP_LENGTH = 6
+OTP_EXPIRY_SECONDS = settings.otp_ttl_seconds
+MAX_OTP_ATTEMPTS = 5
+VERIFICATION_TOKEN_EXPIRY_SECONDS = 900
+
+OTP_PURPOSES = {
+    "reservation",
+    "exchange",
+    "pickup",
+}
+
+
+# ============================================================
+# VALIDATION
+# ============================================================
+
+def validate_mobile_number(mobile_number: str) -> str:
+    """Validate and normalize an international mobile number."""
+
+    mobile_number = (
+        mobile_number.strip()
+        .replace(" ", "")
+        .replace("-", "")
+    )
+
+    if not re.fullmatch(r"\+[1-9]\d{7,14}", mobile_number):
+        raise ValueError(
+            "Invalid mobile number. Use international format, "
+            "for example +919876543210"
+        )
+
+    return mobile_number
+
+
+def validate_purpose(
+    purpose: str,
+) -> Literal["reservation", "exchange", "pickup"]:
+
+    if purpose not in OTP_PURPOSES:
+        raise ValueError("Invalid OTP purpose")
+
+    return purpose  # type: ignore[return-value]
+
+
+# ============================================================
+# REDIS CONNECTION
+# ============================================================
+
+def get_redis() -> Redis:
+    """Return the currently configured Redis connection."""
+
+    redis = integrations.redis_client
+
+    if redis is None:
+        raise RuntimeError(
+            "Redis is unavailable. OTP verification requires Redis."
+        )
+
+    return redis
+
+
+# ============================================================
+# HASHING
+# ============================================================
+
+def hash_otp(
+    mobile_number: str,
+    purpose: str,
+    otp: str,
+) -> str:
+    """
+    Hash OTP using HMAC-SHA256.
+
+    APP_SECRET must be a long, randomly generated secret.
+    """
+
+    secret = settings.app_secret
+
+    message = (
+        f"{mobile_number}:{purpose}:{otp}"
+    ).encode()
+
+    return hmac.new(
+        secret.encode(),
+        message,
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def hash_verification_token(token: str) -> str:
+    """Hash verification token before storing it."""
+
+    return hashlib.sha256(
+        token.encode()
+    ).hexdigest()
+
+
+# ============================================================
+# OTP DELIVERY
+# ============================================================
+
+async def deliver_otp(
+    mobile_number: str,
+    otp: str,
+) -> None:
+    """
+    Deliver OTP.
+
+    Console delivery is intended only for local development.
+    Production requires a real SMS provider.
+    """
+
+    delivery_mode = settings.otp_mode.lower()
+
+    if delivery_mode == "console":
+
+        logger.warning(
+            "DEVELOPMENT OTP for %s: %s",
+            mobile_number,
+            otp,
+        )
+
+        return
+
+    if delivery_mode == "sms":
+
+        raise NotImplementedError(
+            "SMS provider integration is not configured"
+        )
+
+    raise RuntimeError(
+        f"Unsupported OTP delivery mode: {delivery_mode}"
+    )
+
+
+# ============================================================
+# REQUEST OTP
+# ============================================================
+
+async def request_otp(
+    mobile_number: str,
+    purpose: str,
+) -> dict:
+    """
+    Generate and deliver OTP.
+
+    OTP is valid for configured expiry duration.
+    """
+
+    mobile_number = validate_mobile_number(mobile_number)
+    purpose = validate_purpose(purpose)
+
+    redis = get_redis()
+
+    otp = (
+        f"{secrets.randbelow(10 ** OTP_LENGTH):0{OTP_LENGTH}d}"
+    )
+
+    otp_hash = hash_otp(
+        mobile_number,
+        purpose,
+        otp,
+    )
+
+    otp_key = f"otp:{purpose}:{mobile_number}"
+    attempts_key = f"otp_attempts:{purpose}:{mobile_number}"
+
+    # Replace previous OTP and reset attempts atomically.
+    pipeline = redis.pipeline(transaction=True)
+
+    pipeline.set(
+        otp_key,
+        otp_hash,
+        ex=OTP_EXPIRY_SECONDS,
+    )
+
+    pipeline.delete(attempts_key)
+
+    await pipeline.execute()
+
+    try:
+
+        await deliver_otp(
+            mobile_number,
+            otp,
+        )
+
+    except Exception:
+
+        await redis.delete(otp_key)
+        raise
+
+    return {
+        "success": True,
+        "message": "OTP sent successfully",
+        "expires_in_seconds": OTP_EXPIRY_SECONDS,
+    }
+
+
+# ============================================================
+# VERIFY OTP
+# ============================================================
+
+async def verify_otp(
+    mobile_number: str,
+    purpose: str,
+    otp: str,
+) -> dict:
+    """
+    Verify OTP and issue a short-lived verification token.
+
+    OTP is single-use.
+    """
+
+    mobile_number = validate_mobile_number(mobile_number)
+    purpose = validate_purpose(purpose)
+
+    if not re.fullmatch(r"\d{6}", otp):
+        raise ValueError(
+            "OTP must contain exactly six digits"
+        )
+
+    redis = get_redis()
+
+    otp_key = f"otp:{purpose}:{mobile_number}"
+    attempts_key = f"otp_attempts:{purpose}:{mobile_number}"
+
+    # Atomic verification prevents concurrent reuse and
+    # bypassing the maximum attempt limit.
+    lua_script = """
+    local stored_hash = redis.call('GET', KEYS[1])
+
+    if not stored_hash then
+        return -1
+    end
+
+    local attempts = tonumber(redis.call('GET', KEYS[2]) or '0')
+
+    if attempts >= tonumber(ARGV[2]) then
+        redis.call('DEL', KEYS[1])
+        return -2
+    end
+
+    if stored_hash ~= ARGV[1] then
+        attempts = redis.call('INCR', KEYS[2])
+        redis.call('EXPIRE', KEYS[2], tonumber(ARGV[3]))
+
+        if attempts >= tonumber(ARGV[2]) then
+            redis.call('DEL', KEYS[1])
+            return -2
+        end
+
+        return -3
+    end
+
+    redis.call('DEL', KEYS[1])
+    redis.call('DEL', KEYS[2])
+
+    return 1
+    """
+
+    expected_hash = hash_otp(
+        mobile_number,
+        purpose,
+        otp,
+    )
+
+    result = await redis.eval(
+        lua_script,
+        2,
+        otp_key,
+        attempts_key,
+        expected_hash,
+        MAX_OTP_ATTEMPTS,
+        OTP_EXPIRY_SECONDS,
+    )
+
+    if result == -1:
+        raise ValueError(
+            "OTP expired or not requested"
+        )
+
+    if result == -2:
+        raise ValueError(
+            "Maximum OTP attempts exceeded"
+        )
+
+    if result == -3:
+        raise ValueError(
+            "Incorrect OTP"
+        )
+
+    if result != 1:
+        raise RuntimeError(
+            "Unexpected OTP verification result"
+        )
+
+    # Generate opaque verification token.
+    token = secrets.token_urlsafe(32)
+
+    token_hash = hash_verification_token(token)
+
+    token_key = (
+        f"verification:{purpose}:{token_hash}"
+    )
+
+    await redis.set(
+        token_key,
+        mobile_number,
+        ex=VERIFICATION_TOKEN_EXPIRY_SECONDS,
+    )
+
+    return {
+        "success": True,
+        "message": "Mobile number verified",
+        "verification_token": token,
+        "expires_in_seconds": VERIFICATION_TOKEN_EXPIRY_SECONDS,
+    }
+
+
+# ============================================================
+# VALIDATE VERIFICATION TOKEN
+# ============================================================
+
+async def validate_verification_token(
+    mobile_number: str,
+    purpose: str,
+    verification_token: str,
+    consume: bool = False,
+) -> bool:
+    """
+    Validate customer verification token.
+
+    consume=False:
+        Validate without consuming token.
+
+    consume=True:
+        Atomically validate and consume token.
+
+    Important:
+    Token consumption must be coordinated with the
+    corresponding business transaction.
+    """
+
+    mobile_number = validate_mobile_number(mobile_number)
+    purpose = validate_purpose(purpose)
+
+    if not verification_token:
+        return False
+
+    redis = get_redis()
+
+    token_hash = hash_verification_token(
+        verification_token
+    )
+
+    token_key = (
+        f"verification:{purpose}:{token_hash}"
+    )
+
+    if consume:
+
+        # Atomic compare-and-delete.
+        lua_script = """
+        local stored_mobile = redis.call('GET', KEYS[1])
+
+        if stored_mobile == ARGV[1] then
+            redis.call('DEL', KEYS[1])
+            return 1
+        end
+
+        return 0
+        """
+
+        result = await redis.eval(
+            lua_script,
+            1,
+            token_key,
+            mobile_number,
+        )
+
+        return result == 1
+
+    stored_mobile = await redis.get(token_key)
+
+    return stored_mobile == mobile_number
+
+
+# ============================================================
+# REVOKE VERIFICATION TOKEN
+# ============================================================
+
+async def revoke_verification_token(
+    verification_token: str,
+    purpose: str,
+) -> None:
+    """Revoke customer verification token."""
+
+    purpose = validate_purpose(purpose)
+
+    if not verification_token:
+        return
+
+    redis = get_redis()
+
+    token_hash = hash_verification_token(
+        verification_token
+    )
+
+    token_key = (
+        f"verification:{purpose}:{token_hash}"
+    )
+
+    await redis.delete(token_key)
+
+
+
+========== backend\inventory_service.py ==========
+
+import re
+
+from sqlalchemy.orm import Session
+from sqlalchemy import or_
+
+from backend.models import Product, ProductVariant, Inventory, Store
+
+
+def search_inventory(db: Session, query: str):
+    query_lower = query.lower()
+
+    # Identify requested colour
+    colours = [
+        "black", "white", "blue", "red",
+        "green", "yellow", "grey", "gray"
+    ]
+
+    requested_colour = next(
+        (c for c in colours if c in query_lower),
+        None
+    )
+
+    # Identify requested size
+    size_aliases = {
+        "XS": ["xs", "extra small"],
+        "S": ["small"],
+        "M": ["m", "medium"],
+        "L": ["l", "large"],
+        "XL": ["xl", "extra large"],
+        "XXL": ["xxl", "2xl"]
+    }
+
+    requested_size = None
+
+    for size, aliases in size_aliases.items():
+        if any(re.search(r"\b" + re.escape(a) + r"\b", query_lower)
+               for a in aliases):
+            requested_size = size
+            break
+
+    # Identify product keywords
+    ignored = {
+        "find", "search", "show", "available",
+        "availability", "stock", "in", "at",
+        "the", "a", "an", "for",
+        "black", "white", "blue", "red",
+        "green", "yellow", "grey", "gray",
+        "xs", "s", "m", "l", "xl", "xxl",
+        "small", "medium", "large",
+        "extra", "2xl"
+    }
+
+    words = re.findall(r"[a-z0-9]+", query_lower)
+    keywords = [w for w in words if w not in ignored]
+
+    query_filter = or_(
+        *[
+            Product.name.ilike(f"%{word}%")
+            for word in keywords
+        ],
+        *[
+            Product.brand.ilike(f"%{word}%")
+            for word in keywords
+        ]
+    ) if keywords else True
+
+    rows = (
+        db.query(Product, ProductVariant, Inventory, Store)
+        .join(ProductVariant, Product.id == ProductVariant.product_id)
+        .join(Inventory, ProductVariant.id == Inventory.variant_id)
+        .join(Store, Inventory.store_id == Store.id)
+        .filter(Store.active.is_(True))
+        .filter(query_filter)
+        .all()
+    )
+
+    matches = []
+
+    for product, variant, inventory, store in rows:
+        if requested_colour and variant.colour.lower() != requested_colour:
+            continue
+
+        if requested_size and variant.size.upper() != requested_size:
+            continue
+
+        available = max(0, inventory.on_hand - inventory.reserved)
+
+        if available <= 0:
+            continue
+
+        matches.append({
+            "product_name": product.name,
+            "brand": product.brand,
+            "variant_id": variant.id,
+            "sku": variant.sku,
+            "size": variant.size,
+            "colour": variant.colour,
+            "store_id": store.id,
+            "store_name": store.name,
+            "store_address": store.address,
+            "on_hand": inventory.on_hand,
+            "reserved": inventory.reserved,
+            "quantity_available": available
+        })
+
+    if not matches:
+        return {
+            "status": "NOT_FOUND",
+            "product_query": query,
+            "matches": [],
+            "message": "No matching available inventory found."
+        }
+
+    return {
+        "status": "FOUND",
+        "product_query": query,
+        "total_matches": len(matches),
+        "total_available": sum(
+            item["quantity_available"] for item in matches
+        ),
+        "matches": matches
+    }
+
+
+
+========== backend\shipment_routes.py ==========
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
+
+from backend.database import SessionLocal
+from backend.shipment_service import (
+    create_supplier,
+    create_purchase_order,
+    create_shipment,
+    verify_shipment,
+    receive_shipment,
+)
+
+router = APIRouter(prefix="/api", tags=["Shipments"])
+
+
+class SupplierRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    contact_email: str | None = None
+
+
+class PurchaseOrderItemRequest(BaseModel):
+    sku: str = Field(min_length=1)
+    expected_quantity: int = Field(gt=0)
+
+
+class PurchaseOrderRequest(BaseModel):
+    po_number: str = Field(min_length=1, max_length=60)
+    supplier_id: int = Field(gt=0)
+    store_id: int = Field(gt=0)
+    items: list[PurchaseOrderItemRequest] = Field(min_length=1)
+
+
+class ShipmentItemRequest(BaseModel):
+    sku: str = Field(min_length=1)
+    received_quantity: int = Field(gt=0)
+    damaged_quantity: int = Field(default=0, ge=0)
+
+
+class ShipmentRequest(BaseModel):
+    shipment_reference: str = Field(min_length=1, max_length=100)
+    purchase_order_id: int = Field(gt=0)
+    items: list[ShipmentItemRequest] = Field(min_length=1)
+
+
+class ReceiveRequest(BaseModel):
+    idempotency_key: str = Field(min_length=1, max_length=120)
+
+
+def run_service(function, *args):
+    db = SessionLocal()
+    try:
+        return function(db, *args)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Duplicate or invalid database record."
+        ) from exc
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+@router.post("/suppliers")
+def add_supplier(data: SupplierRequest):
+    return run_service(
+        create_supplier,
+        data.name,
+        data.contact_email,
+    )
+
+
+@router.post("/purchase-orders")
+def add_purchase_order(data: PurchaseOrderRequest):
+    return run_service(
+        create_purchase_order,
+        data.po_number,
+        data.supplier_id,
+        data.store_id,
+        [item.model_dump() for item in data.items],
+    )
+
+
+@router.post("/shipments")
+def add_shipment(data: ShipmentRequest):
+    return run_service(
+        create_shipment,
+        data.shipment_reference,
+        data.purchase_order_id,
+        [item.model_dump() for item in data.items],
+    )
+
+
+@router.post("/shipments/{shipment_id}/verify")
+def verify(shipment_id: int):
+    return run_service(verify_shipment, shipment_id)
+
+
+@router.post("/shipments/{shipment_id}/receive")
+def receive(shipment_id: int, data: ReceiveRequest):
+    return run_service(
+        receive_shipment,
+        shipment_id,
+        data.idempotency_key,
+    )
+
+
+
+========== backend\shipment_service.py ==========
+
+import json
+
+from sqlalchemy.orm import Session
+
+from backend.models import (
+    Supplier,
+    PurchaseOrder,
+    PurchaseOrderItem,
+    SupplierShipment,
+    ShipmentItem,
+    ReceivingRecord,
+    ProductVariant,
+    Inventory,
+)
+
+
+def create_supplier(db: Session, name: str, contact_email=None):
+    name = name.strip()
+    if not name:
+        raise ValueError("Supplier name is required.")
+
+    supplier = Supplier(name=name, contact_email=contact_email)
+    db.add(supplier)
+    db.commit()
+    db.refresh(supplier)
+
+    return {"id": supplier.id, "name": supplier.name}
+
+
+def create_purchase_order(
+    db: Session,
+    po_number: str,
+    supplier_id: int,
+    store_id: int,
+    items: list,
+):
+    if not po_number.strip() or not items:
+        raise ValueError("PO number and at least one item are required.")
+
+    if db.query(PurchaseOrder).filter_by(po_number=po_number).first():
+        raise ValueError("Purchase order number already exists.")
+
+    supplier = db.get(Supplier, supplier_id)
+    if not supplier or not supplier.active:
+        raise ValueError("Active supplier not found.")
+
+    from backend.models import Store
+    store = db.get(Store, store_id)
+    if not store or not store.active:
+        raise ValueError("Active store not found.")
+
+    validated = []
+    for item in items:
+        sku = str(item.get("sku", "")).strip()
+        quantity = item.get("expected_quantity")
+
+        if not sku or type(quantity) is not int or quantity <= 0:
+            raise ValueError("Each PO item needs a SKU and positive integer quantity.")
+
+        variants = db.query(ProductVariant).filter_by(sku=sku).all()
+        if len(variants) != 1:
+            raise ValueError(f"SKU '{sku}' is unknown or ambiguous.")
+
+        validated.append((variants[0].id, sku, quantity))
+
+    po = PurchaseOrder(
+        po_number=po_number.strip(),
+        supplier_id=supplier_id,
+        store_id=store_id,
+        status="open",
+    )
+    db.add(po)
+    db.flush()
+
+    for variant_id, sku, quantity in validated:
+        db.add(PurchaseOrderItem(
+            purchase_order_id=po.id,
+            variant_id=variant_id,
+            sku=sku,
+            expected_quantity=quantity,
+        ))
+
+    db.commit()
+    db.refresh(po)
+
+    return {"id": po.id, "po_number": po.po_number, "status": po.status}
+
+
+def create_shipment(
+    db: Session,
+    shipment_reference: str,
+    purchase_order_id: int,
+    items: list,
+):
+    shipment_reference = shipment_reference.strip()
+    if not shipment_reference or not items:
+        raise ValueError("Shipment reference and received items are required.")
+
+    if db.query(SupplierShipment).filter_by(
+        shipment_reference=shipment_reference
+    ).first():
+        raise ValueError("Shipment reference already exists.")
+
+    po = db.get(PurchaseOrder, purchase_order_id)
+    if not po or po.status not in ("open", "partially_received"):
+        raise ValueError("Purchase order not found or not open.")
+
+    validated = []
+    for item in items:
+        sku = str(item.get("sku", "")).strip()
+        received = item.get("received_quantity")
+        damaged = item.get("damaged_quantity", 0)
+
+        if (
+            not sku
+            or type(received) is not int
+            or type(damaged) is not int
+            or received <= 0
+            or damaged < 0
+            or damaged > received
+        ):
+            raise ValueError(
+                "Each shipment item needs a SKU, positive received quantity, "
+                "and damaged quantity between zero and received quantity."
+            )
+
+        po_items = db.query(PurchaseOrderItem).filter_by(
+            purchase_order_id=purchase_order_id,
+            sku=sku,
+        ).all()
+
+        variants = db.query(ProductVariant).filter_by(sku=sku).all()
+
+        if len(po_items) != 1 or len(variants) != 1:
+            raise ValueError(
+                f"SKU '{sku}' must match exactly one PO line and one product variant."
+            )
+
+        if po_items[0].variant_id != variants[0].id:
+            raise ValueError(f"SKU '{sku}' does not match the PO variant.")
+
+        validated.append((variants[0].id, sku, received, damaged))
+
+    shipment = SupplierShipment(
+        shipment_reference=shipment_reference,
+        purchase_order_id=purchase_order_id,
+        status="pending",
+    )
+    db.add(shipment)
+    db.flush()
+
+    for variant_id, sku, received, damaged in validated:
+        db.add(ShipmentItem(
+            shipment_id=shipment.id,
+            variant_id=variant_id,
+            sku=sku,
+            received_quantity=received,
+            damaged_quantity=damaged,
+        ))
+
+    db.commit()
+    db.refresh(shipment)
+
+    return {"id": shipment.id, "status": shipment.status}
+
+
+def verify_shipment(db: Session, shipment_id: int):
+    shipment = db.get(SupplierShipment, shipment_id)
+    if not shipment:
+        raise ValueError("Shipment not found.")
+
+    if shipment.status == "received":
+        raise ValueError("Shipment has already been received.")
+
+    po = db.get(PurchaseOrder, shipment.purchase_order_id)
+
+    expected = {}
+    for line in db.query(PurchaseOrderItem).filter_by(
+        purchase_order_id=po.id
+    ).all():
+        expected[line.sku] = expected.get(line.sku, 0) + line.expected_quantity
+
+    actual = {}
+    for line in db.query(ShipmentItem).filter_by(
+        shipment_id=shipment.id
+    ).all():
+        if line.sku in actual:
+            actual[line.sku]["received"] += line.received_quantity
+            actual[line.sku]["damaged"] += line.damaged_quantity
+        else:
+            actual[line.sku] = {
+                "received": line.received_quantity,
+                "damaged": line.damaged_quantity,
+            }
+
+    discrepancies = []
+
+    for sku in sorted(set(expected) | set(actual)):
+        expected_qty = expected.get(sku, 0)
+        received_qty = actual.get(sku, {}).get("received", 0)
+        damaged_qty = actual.get(sku, {}).get("damaged", 0)
+        good_qty = received_qty - damaged_qty
+
+        if sku not in expected:
+            discrepancies.append({
+                "sku": sku,
+                "type": "UNEXPECTED_SKU",
+                "expected": 0,
+                "received": received_qty,
+                "damaged": damaged_qty,
+            })
+        if received_qty < expected_qty:
+            discrepancies.append({
+                "sku": sku,
+                "type": "SHORTAGE",
+                "expected": expected_qty,
+                "received": received_qty,
+            })
+        elif received_qty > expected_qty:
+            discrepancies.append({
+                "sku": sku,
+                "type": "EXCESS",
+                "expected": expected_qty,
+                "received": received_qty,
+            })
+        if damaged_qty:
+            discrepancies.append({
+                "sku": sku,
+                "type": "DAMAGED",
+                "damaged": damaged_qty,
+                "good_quantity": good_qty,
+            })
+
+    shipment.discrepancies_json = json.dumps(discrepancies)
+    shipment.status = "verified" if not discrepancies else "discrepancy"
+    from backend.models import utc_now
+    shipment.verified_at = utc_now()
+
+    db.commit()
+
+    return {
+        "shipment_id": shipment.id,
+        "status": shipment.status,
+        "discrepancies": discrepancies,
+        "can_receive": shipment.status == "verified",
+    }
+
+
+def receive_shipment(db: Session, shipment_id: int, idempotency_key: str):
+    if not idempotency_key or not idempotency_key.strip():
+        raise ValueError("Idempotency key is required.")
+
+    shipment = db.query(SupplierShipment).filter_by(
+        id=shipment_id
+    ).with_for_update().first()
+
+    if not shipment:
+        raise ValueError("Shipment not found.")
+
+    if shipment.status == "received":
+        raise ValueError("Shipment has already been received.")
+
+    if shipment.status != "verified":
+        raise ValueError(
+            "Shipment must pass verification before receiving. "
+            "Resolve discrepancies first."
+        )
+
+    if db.query(ReceivingRecord).filter_by(
+        idempotency_key=idempotency_key
+    ).first():
+        raise ValueError("This receiving request has already been processed.")
+
+    po = db.get(PurchaseOrder, shipment.purchase_order_id)
+    received_lines = db.query(ShipmentItem).filter_by(
+        shipment_id=shipment.id
+    ).all()
+
+    updates = []
+    for line in received_lines:
+        good_quantity = line.received_quantity - line.damaged_quantity
+        if good_quantity <= 0:
+            continue
+
+        rows = db.query(Inventory).filter_by(
+            store_id=po.store_id,
+            variant_id=line.variant_id,
+        ).with_for_update().all()
+
+        if len(rows) > 1:
+            raise ValueError(
+                f"Duplicate inventory rows for SKU {line.sku}; receiving blocked."
+            )
+
+        if len(rows) == 0:
+            inventory = Inventory(
+                store_id=po.store_id,
+                variant_id=line.variant_id,
+                on_hand=good_quantity,
+                reserved=0,
+            )
+            updates.append((None, inventory, line.sku, good_quantity))
+        else:
+            inventory = rows[0]
+            updates.append((inventory, None, line.sku, good_quantity))
+
+    try:
+        for existing, new_row, sku, quantity in updates:
+            if existing is not None:
+                existing.on_hand += quantity
+            else:
+                db.add(new_row)
+
+        from backend.models import utc_now
+        shipment.status = "received"
+        shipment.received_at = utc_now()
+
+        db.add(ReceivingRecord(
+            shipment_id=shipment.id,
+            idempotency_key=idempotency_key.strip(),
+        ))
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return {
+        "shipment_id": shipment.id,
+        "status": "received",
+        "inventory_updates": [
+            {"sku": sku, "quantity_added": quantity}
+            for _, _, sku, quantity in updates
+        ],
+    }
+
+
+
+========== backend\migrate_exchange_lines.py ==========
+
+from sqlalchemy import inspect, text
+
+from backend.database import engine
+
+
+def add_column_if_missing(
+    connection,
+    table_name: str,
+    column_name: str,
+    column_definition: str,
+):
+    inspector = inspect(connection)
+
+    existing_columns = {
+        column["name"]
+        for column in inspector.get_columns(table_name)
+    }
+
+    if column_name not in existing_columns:
+        connection.execute(
+            text(
+                f"ALTER TABLE {table_name} "
+                f"ADD COLUMN {column_name} {column_definition}"
+            )
+        )
+
+
+def migrate():
+    with engine.begin() as connection:
+
+        # Product barcode
+        add_column_if_missing(
+            connection,
+            "product_variants",
+            "barcode",
+            "VARCHAR(150)",
+        )
+
+        # Stock hold creation timestamp
+        add_column_if_missing(
+            connection,
+            "stock_holds",
+            "created_at",
+            "DATETIME",
+        )
+
+        # Exchange inspection and completion fields
+        add_column_if_missing(
+            connection,
+            "exchanges",
+            "inspection_notes",
+            "VARCHAR(500)",
+        )
+
+        add_column_if_missing(
+            connection,
+            "exchanges",
+            "inspected_by",
+            "VARCHAR(100)",
+        )
+
+        add_column_if_missing(
+            connection,
+            "exchanges",
+            "completed_by",
+            "VARCHAR(100)",
+        )
+
+        add_column_if_missing(
+            connection,
+            "exchanges",
+            "completed_at",
+            "DATETIME",
+        )
+
+        # Pickup timestamps
+        add_column_if_missing(
+            connection,
+            "pickups",
+            "arrived_at",
+            "DATETIME",
+        )
+
+        add_column_if_missing(
+            connection,
+            "pickups",
+            "completed_at",
+            "DATETIME",
+        )
+
+        # Unique barcode index
+        connection.execute(text("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            ix_product_variants_barcode_unique
+            ON product_variants(barcode)
+        """))
+
+        # Multi-item exchange table
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS exchange_lines (
+                id INTEGER PRIMARY KEY,
+                exchange_id INTEGER NOT NULL,
+                original_variant_id INTEGER NOT NULL,
+                replacement_variant_id INTEGER NOT NULL,
+                quantity INTEGER NOT NULL,
+
+                FOREIGN KEY(exchange_id)
+                    REFERENCES exchanges(id),
+
+                FOREIGN KEY(original_variant_id)
+                    REFERENCES product_variants(id),
+
+                FOREIGN KEY(replacement_variant_id)
+                    REFERENCES product_variants(id),
+
+                CHECK(quantity > 0)
+            )
+        """))
+
+        connection.execute(text("""
+            CREATE INDEX IF NOT EXISTS
+            ix_exchange_lines_exchange_id
+            ON exchange_lines(exchange_id)
+        """))
+
+        # Migrate existing single-item exchanges into ExchangeLine.
+        connection.execute(text("""
+            INSERT INTO exchange_lines (
+                exchange_id,
+                original_variant_id,
+                replacement_variant_id,
+                quantity
+            )
+            SELECT
+                e.id,
+                e.original_variant_id,
+                e.replacement_variant_id,
+                e.quantity
+            FROM exchanges e
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM exchange_lines el
+                WHERE el.exchange_id = e.id
+            )
+        """))
+
+        # Backfill existing timestamps.
+        connection.execute(text("""
+            UPDATE stock_holds
+            SET created_at = CURRENT_TIMESTAMP
+            WHERE created_at IS NULL
+        """))
+
+        connection.execute(text("""
+            UPDATE pickups
+            SET arrived_at = CURRENT_TIMESTAMP
+            WHERE arrived_at IS NULL
+        """))
+
+    print("Database migration completed successfully.")
+
+
+if __name__ == "__main__":
+    migrate()
+
+
+
+========== backend\graphs\supervisor_graph.py ==========
+
+from langgraph.graph import StateGraph, START, END
+
+from backend.graphs.states import SupervisorState
+from backend.graphs.inventory_graph import inventory_graph
+from backend.graphs.exchange_graph import exchange_graph
+from backend.graphs.pickup_graph import pickup_graph
+
+# Fourth agent
+from backend.graphs.shipment_graph import shipment_graph
+
+
+def classify_intent(state: SupervisorState):
+    message = state.get("message", "").lower()
+
+    # Shipment verification
+    if any(word in message for word in [
+        "shipment",
+        "supplier delivery",
+        "purchase order",
+        "incoming stock",
+        "received package",
+        "verify delivery",
+        "verify shipment",
+        "supplier shipment",
+        "stock received",
+        "goods received",
+        "delivery received"
+    ]):
+        intent = "shipment"
+
+    elif any(word in message for word in [
+        "exchange",
+        "replace",
+        "change size",
+        "change colour",
+        "change color"
+    ]):
+        intent = "exchange"
+
+    elif any(word in message for word in [
+        "curbside",
+        "pickup",
+        "i am here",
+        "i'm here",
+        "parking bay"
+    ]):
+        intent = "pickup"
+
+    else:
+        intent = "inventory"
+
+    return {"intent": intent}
+
+
+def route_intent(state: SupervisorState):
+    return state["intent"]
+
+
+def run_inventory(state: SupervisorState):
+    result = inventory_graph.invoke({
+        "message": state["message"],
+        "phone": state.get("phone")
+    })
+
+    return {"response": result}
+
+
+def run_exchange(state: SupervisorState):
+    result = exchange_graph.invoke({
+        "message": state["message"],
+        "phone": state.get("phone")
+    })
+
+    return {"response": result}
+
+
+def run_pickup(state: SupervisorState):
+    result = pickup_graph.invoke({
+        "message": state["message"],
+        "phone": state.get("phone")
+    })
+
+    return {"response": result}
+
+
+def run_shipment(state: SupervisorState):
+    result = shipment_graph.invoke({
+        "message": state["message"],
+        "phone": state.get("phone")
+    })
+
+    return {"response": result}
+
+
+def build_supervisor_graph():
+
+    graph = StateGraph(SupervisorState)
+
+    graph.add_node("classify", classify_intent)
+
+    graph.add_node("inventory", run_inventory)
+    graph.add_node("exchange", run_exchange)
+    graph.add_node("pickup", run_pickup)
+
+    # Fourth agent
+    graph.add_node("shipment", run_shipment)
+
+    graph.add_edge(START, "classify")
+
+    graph.add_conditional_edges(
+        "classify",
+        route_intent,
+        {
+            "inventory": "inventory",
+            "exchange": "exchange",
+            "pickup": "pickup",
+            "shipment": "shipment"
+        }
+    )
+
+    graph.add_edge("inventory", END)
+    graph.add_edge("exchange", END)
+    graph.add_edge("pickup", END)
+    graph.add_edge("shipment", END)
+
+    return graph.compile()
+
+
+supervisor_graph = build_supervisor_graph()
+
+
+
+========== backend\database.py ==========
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+from backend.config import settings
+
+
+engine = create_engine(
+    settings.database_url,
+    pool_pre_ping=True,
+)
+
+
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    expire_on_commit=False,
+)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def get_db():
+    db = SessionLocal()
+
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+
+========== backend\seed.py ==========
+
+from backend.database import engine, Base, SessionLocal
+from backend.models import Store, Product, ProductVariant, Inventory
+
+
+def seed_database():
+    Base.metadata.create_all(bind=engine)
+
+    db = SessionLocal()
+
+    try:
+        # Create or reuse store
+        store = db.query(Store).filter_by(
+            name="Demo Retail Store"
+        ).first()
+
+        if not store:
+            store = Store(
+                name="Demo Retail Store",
+                address="Thiruvananthapuram, Kerala, India",
+                active=True,
+                participates_in_exchanges=True
+            )
+            db.add(store)
+            db.flush()
+
+        # Create or reuse product
+        product = db.query(Product).filter_by(
+            name="T-Shirt",
+            brand="Retail Basics"
+        ).first()
+
+        if not product:
+            product = Product(
+                name="T-Shirt",
+                brand="Retail Basics"
+            )
+            db.add(product)
+            db.flush()
+
+        # Sample variants and stock
+        sample_variants = [
+            ("TS-BLK-M-001", "M", "Black", 12),
+            ("TS-BLK-L-001", "L", "Black", 8),
+            ("TS-WHT-M-001", "M", "White", 5),
+        ]
+
+        for sku, size, colour, quantity in sample_variants:
+
+            variant = db.query(ProductVariant).filter_by(
+                sku=sku
+            ).first()
+
+            if not variant:
+                variant = ProductVariant(
+                    product_id=product.id,
+                    sku=sku,
+                    size=size,
+                    colour=colour
+                )
+                db.add(variant)
+                db.flush()
+
+            inventory = db.query(Inventory).filter_by(
+                store_id=store.id,
+                variant_id=variant.id
+            ).first()
+
+            if not inventory:
+                inventory = Inventory(
+                    store_id=store.id,
+                    variant_id=variant.id,
+                    on_hand=quantity,
+                    reserved=0
+                )
+                db.add(inventory)
+
+        db.commit()
+        print("Sample inventory seeded successfully.")
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    seed_database()
+
